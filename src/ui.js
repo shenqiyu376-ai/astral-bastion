@@ -214,7 +214,7 @@ export class UI {
       <div class="sel-hp" id="sel-hp">生命 ${Math.ceil(b.hp)} / ${b.maxHp}</div>
       ${def.dmg ? `<div class="sel-line">伤害 <b>${Math.round(dmg)}</b> · 射程 <b>${range.toFixed(1)}</b></div>` : ''}
       ${def.income ? `<div class="sel-line">每波产出 <b>${Math.round(def.income * (1 + (b.level - 1) * 0.4))}</b> 星尘</div>` : ''}
-      ${def.aura ? `<div class="sel-line">周围伤害增幅 <b>+${Math.round(def.aura * (1 + (b.level - 1) * 0.4) * 100)}%</b></div>` : ''}
+      ${def.aura ? `<div class="sel-line">光环范围 <b>${range.toFixed(1)}</b> · 伤害增幅 <b>+${Math.round(def.aura * (1 + (b.level - 1) * 0.4) * 100)}%</b></div>` : ''}
       <div class="sel-desc">${def.desc}</div>
       <div class="sel-actions">
         <button id="btn-upgrade" ${b.level >= 3 || g.stardust < upCost ? 'disabled' : ''}>${b.level >= 3 ? '已满级' : `升级 ✦${upCost}${this.isTouch ? '' : ' [U]'}`}</button>
@@ -250,8 +250,8 @@ export class UI {
               </div>`).join('')}
           </div>
           <div class="tips">${this.isTouch
-            ? '操作：点底部建筑，再点格子放置 · 单指拖动旋转视角 · 双指捏合缩放 · 点击已有建筑可升级/拆除 · 点「开始波次」开战'
-            : '操作：左键点击格子建造 / 选中 · 数字键 1-5 选建筑 · 空格开始波次 · Q/E 或左键拖动旋转视角 · 滚轮缩放 · U 升级 · Del 拆除 · P 暂停 · 右键取消'}</div>
+            ? '操作：点底部建筑，再点格子放置 · 点击已有建筑可查看范围、升级或拆除 · 单指拖动旋转 · 双指捏合缩放 · 点「开始波次」开战'
+            : '操作：左键点击格子建造 / 选中（选中建筑会显示作用范围）· 数字键 1-5 选建筑 · 空格开始波次 · Q/E 或左键拖动旋转 · 滚轮缩放 · U 升级 · Del 拆除 · P 暂停 · 右键取消'}</div>
         </div>`;
       m.querySelectorAll('[data-race]').forEach(card => {
         card.querySelector('.pick-race').addEventListener('click', () => g.start(card.dataset.race));

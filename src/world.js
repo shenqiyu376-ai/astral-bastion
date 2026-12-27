@@ -136,13 +136,22 @@ export class World {
     this.scene.add(this.hover);
 
     this.rangeRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.97, 1, 48),
-      new THREE.MeshBasicMaterial({ color: 0x5cd6a0, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.RingGeometry(0.985, 1, 72),
+      new THREE.MeshBasicMaterial({ color: 0x5cd6a0, transparent: true, opacity: 0.75, side: THREE.DoubleSide, depthWrite: false })
     );
     this.rangeRing.rotation.x = -Math.PI / 2;
-    this.rangeRing.position.y = 0.13;
+    this.rangeRing.position.y = 0.135;
     this.rangeRing.visible = false;
     this.scene.add(this.rangeRing);
+
+    this.rangeFill = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 72),
+      new THREE.MeshBasicMaterial({ color: 0x5cd6a0, transparent: true, opacity: 0.1, side: THREE.DoubleSide, depthWrite: false })
+    );
+    this.rangeFill.rotation.x = -Math.PI / 2;
+    this.rangeFill.position.y = 0.12;
+    this.rangeFill.visible = false;
+    this.scene.add(this.rangeFill);
   }
 
   gridToWorld(gx, gz) {
@@ -178,15 +187,21 @@ export class World {
   }
 
   setRangeRing(cell, radius, color) {
-    if (!cell || !radius) {
+    if (!cell || !radius || radius <= 0) {
       this.rangeRing.visible = false;
+      this.rangeFill.visible = false;
       return;
     }
     const p = this.gridToWorld(cell.gx, cell.gz);
-    this.rangeRing.position.set(p.x, 0.13, p.z);
+    const c = color ?? 0x5cd6a0;
+    this.rangeRing.position.set(p.x, 0.135, p.z);
     this.rangeRing.scale.set(radius, radius, 1);
-    this.rangeRing.material.color.setHex(color);
+    this.rangeRing.material.color.setHex(c);
     this.rangeRing.visible = true;
+    this.rangeFill.position.set(p.x, 0.12, p.z);
+    this.rangeFill.scale.set(radius, radius, 1);
+    this.rangeFill.material.color.setHex(c);
+    this.rangeFill.visible = true;
   }
 
   createCoreMesh(color) {

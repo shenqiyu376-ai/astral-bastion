@@ -176,6 +176,7 @@ export class Game {
     if (!this.isBuildingAvailable(id)) return;
     this.selectedTool = this.selectedTool === id ? null : id;
     this.selectedBuilding = null;
+    this.world.setRangeRing(null);
     this.ui?.sync();
   }
 
@@ -190,17 +191,23 @@ export class Game {
     this.hoverCell = cell;
     if (!cell) {
       this.world.setHover(null);
-      this.world.setRangeRing(null);
+      if (!(this.selectedBuilding && this.buildings.includes(this.selectedBuilding))) this.world.setRangeRing(null);
       return;
     }
     if (this.selectedTool) {
       const ok = !this.cellOccupied(cell.gx, cell.gz) && this.stardust >= BUILDINGS[this.selectedTool].cost;
       this.world.setHover(cell, ok ? 0x5cd6a0 : 0xff5a5a);
-      this.world.setRangeRing(cell, BUILDINGS[this.selectedTool].range * this.mods.range, ok ? 0x5cd6a0 : 0xff5a5a);
+      const r = this._previewRange(this.selectedTool);
+      this.world.setRangeRing(r > 0 ? cell : null, r, ok ? 0x5cd6a0 : 0xff5a5a);
+    } else if (this.selectedBuilding && this.buildings.includes(this.selectedBuilding)) {
+      // 已选中建筑时，保持显示该建筑的作用范围，不被悬停覆盖
+      this.world.setHover(cell, 0x4da6ff);
+      this._showSelectionRange();
     } else {
       this.world.setHover(cell, 0x4da6ff);
       const b = this.buildings.find(x => x.gx === cell.gx && x.gz === cell.gz);
-      this.world.setRangeRing(b ? cell : null, b ? BUILDINGS[b.type].range * this.mods.range : 0, 0x4da6ff);
+      const r = b ? this._buildingRange(b) : 0;
+      this.world.setRangeRing(b && r > 0 ? cell : null, r, 0x4da6ff);
     }
   }
 
@@ -214,6 +221,7 @@ export class Game {
       this.placeBuilding(this.selectedTool, cell.gx, cell.gz);
     } else {
       this.selectedBuilding = existing || null;
+      this._showSelectionRange();
       this.ui?.sync();
     }
   }
@@ -232,6 +240,7 @@ export class Game {
     this._buildMesh(b);
     this.buildings.push(b);
     this.selectedBuilding = b;
+    this._showSelectionRange(true);
     this.sfx('build');
     const p = this.world.gridToWorld(gx, gz);
     this.world.spawnParticles(new THREE.Vector3(p.x, 0.5, p.z), def.color, 10, 2.2);
@@ -264,6 +273,7 @@ export class Game {
     b.maxHp = Math.round(b.maxHp * 1.35);
     b.hp = Math.min(b.maxHp, Math.round(b.maxHp * ratio + b.maxHp * 0.15));
     this._buildMesh(b);
+    this._showSelectionRange(true);
     this.sfx('build');
     this.ui?.sync();
   }
@@ -278,6 +288,7 @@ export class Game {
     this.world.disposeObject(b.mesh);
     this.buildings = this.buildings.filter(x => x !== b);
     this.selectedBuilding = null;
+    this.world.setRangeRing(null);
     this.ui?.toast(`拆除返还 ${refund} 星尘`);
     this.ui?.sync();
   }
@@ -367,7 +378,7 @@ export class Game {
       if (o.type !== 'totem') return false;
       const p1 = this.world.gridToWorld(o.gx, o.gz);
       const p2 = this.world.gridToWorld(b.gx, b.gz);
-      return Math.hypot(p1.x - p2.x, p1.z - p2.z) <= (BUILDINGS.totem.auraRange * TILE);
+      return Math.hypot(p1.x - p2.x, p1.z - p2.z) <= this._buildingRange(o);
     });
     return 1 + totems.reduce((s, t) => s + (1 + (t.level - 1) * 0.4) * BUILDINGS.totem.aura, 0);
   }
@@ -383,8 +394,29 @@ export class Game {
     return def.dmg * (1 + (b.level - 1) * 0.4) * this.mods.dmg * this._auraBonus(b) * this._resonanceBonus(b);
   }
 
+  // 建筑的实际作用范围（战斗判定与范围显示共用同一来源）
   _buildingRange(b) {
-    return BUILDINGS[b.type].range * this.mods.range;
+    const def = BUILDINGS[b.type];
+    if (def.aura) return def.auraRange * TILE;
+    return def.range * this.mods.range;
+  }
+
+  _previewRange(typeId) {
+    const def = BUILDINGS[typeId];
+    if (!def) return 0;
+    if (def.aura) return def.auraRange * TILE;
+    return def.range * this.mods.range;
+  }
+
+  _showSelectionRange(force = false) {
+    if (this.selectedTool && !force) return; // 建造预览时由悬停逻辑控制范围环
+    const b = this.selectedBuilding;
+    if (!b || !this.buildings.includes(b) || (this.state !== 'build' && this.state !== 'battle')) {
+      this.world.setRangeRing(null);
+      return;
+    }
+    const radius = this._buildingRange(b);
+    this.world.setRangeRing(radius > 0 ? { gx: b.gx, gz: b.gz } : null, radius, this.race?.color || 0x5cd6a0);
   }
 
   _updateBuildings(dt) {
@@ -527,7 +559,10 @@ export class Game {
               this.world.spawnParticles(blocker.mesh.position, BUILDINGS[blocker.type].color, 16, 2.8);
               this.world.disposeObject(blocker.mesh);
               this.buildings = this.buildings.filter(x => x !== blocker);
-              if (this.selectedBuilding === blocker) this.selectedBuilding = null;
+              if (this.selectedBuilding === blocker) {
+                this.selectedBuilding = null;
+                this.world.setRangeRing(null);
+              }
               this.ui?.sync();
             }
           } else {
@@ -605,6 +640,7 @@ export class Game {
     this.branch = branch;
     branch.apply(this);
     this._syncBuildingBars();
+    this._showSelectionRange(true);
     this.sfx('reward');
     this.ui?.toast(`进化完成：${branch.name}`);
     this._offerRelics();
@@ -620,6 +656,7 @@ export class Game {
     this.sfx('reward');
     this.wave++;
     this.state = 'build';
+    this._showSelectionRange(true);
     this.ui?.sync();
   }
 
@@ -660,11 +697,13 @@ export class Game {
     this.world.update(dt);
     this.world.render();
 
-    // 战斗中实时刷新 HUD 数值（核心生命 / 星尘 / 击杀 / 选中建筑生命）
+    // 战斗中实时刷新 HUD 数值，并持续同步选中建筑的作用范围
     this._hudTimer = (this._hudTimer || 0) + dt;
     if (this._hudTimer >= 0.1) {
       this._hudTimer = 0;
       this.ui?.syncHud();
+      if (this.state === 'build' || this.state === 'battle') this._showSelectionRange();
+      else this.world.setRangeRing(null);
     }
   }
 }
