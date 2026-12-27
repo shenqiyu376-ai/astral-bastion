@@ -138,25 +138,47 @@ export class UI {
     this.el.waveBtn.classList.toggle('hidden', g.state !== 'build');
 
     if (inGame) {
-      this.el.wave.textContent = `${g.wave} / ${MAX_WAVE}`;
-      this.el.phase.textContent = g.state === 'battle' ? '⚔️ 战斗中' : g.state === 'build' ? '🔨 建造阶段' : '✨ 选择强化';
-      this.el.coreFill.style.width = `${Math.max(0, (g.coreHp / g.coreMax) * 100)}%`;
-      this.el.coreText.textContent = `${Math.ceil(g.coreHp)} / ${g.coreMax}`;
-      this.el.dust.textContent = `✦ ${g.stardust}`;
-      this.el.kills.textContent = g.kills;
-      this.el.race.innerHTML = `${g.race.icon} ${g.race.name}${g.branch ? ` · ${g.branch.icon}${g.branch.name}` : ''}`;
-      this.el.race.style.color = g.race.accent;
-      this.el.waveBtn.textContent = `▶ 开始第 ${g.wave} 波${g.wave % 5 === 0 ? '（BOSS）' : ''}${this.isTouch ? '' : '  [空格]'}`;
-      this.el.muteBtn.textContent = g.muted ? '🔇' : '🔊';
-      this.el.pauseBtn.textContent = g.paused ? '▶' : '⏸';
-      this.el.relicList.innerHTML = g.relics.map(r => `<span class="relic-chip" title="${r.name}：${r.desc}">${r.icon}</span>`).join('');
+      this.syncHud();
       this._renderBuildBar();
       this._renderSelection();
     } else {
       this.el.selection.innerHTML = '';
       this.el.relicList.innerHTML = '';
+      this._relicCount = -1;
     }
     this._renderModal();
+  }
+
+  // 轻量刷新：战斗中实时更新数值，不重建按钮与弹窗，避免打断点击
+  syncHud() {
+    const g = this.game;
+    if (g.state === 'menu') return;
+    this.el.wave.textContent = `${g.wave} / ${MAX_WAVE}`;
+    this.el.phase.textContent = g.state === 'battle' ? '⚔️ 战斗中' : g.state === 'build' ? '🔨 建造阶段' : '✨ 选择强化';
+    this.el.coreFill.style.width = `${Math.max(0, (g.coreHp / g.coreMax) * 100)}%`;
+    this.el.coreText.textContent = `${Math.ceil(g.coreHp)} / ${g.coreMax}`;
+    this.el.dust.textContent = `✦ ${g.stardust}`;
+    this.el.kills.textContent = g.kills;
+    this.el.race.innerHTML = `${g.race.icon} ${g.race.name}${g.branch ? ` · ${g.branch.icon}${g.branch.name}` : ''}`;
+    this.el.race.style.color = g.race.accent;
+    this.el.waveBtn.textContent = `▶ 开始第 ${g.wave} 波${g.wave % 5 === 0 ? '（BOSS）' : ''}${this.isTouch ? '' : '  [空格]'}`;
+    this.el.muteBtn.textContent = g.muted ? '🔇' : '🔊';
+    this.el.pauseBtn.textContent = g.paused ? '▶' : '⏸';
+    if (this._relicCount !== g.relics.length) {
+      this._relicCount = g.relics.length;
+      this.el.relicList.innerHTML = g.relics.map(r => `<span class="relic-chip" title="${r.name}：${r.desc}">${r.icon}</span>`).join('');
+    }
+    this.el.buildBar.querySelectorAll('[data-tool]').forEach(btn => {
+      const def = BUILDINGS[btn.dataset.tool];
+      if (def) btn.classList.toggle('disabled', g.stardust < def.cost);
+    });
+    const selHp = document.getElementById('sel-hp');
+    if (selHp && g.selectedBuilding && g.buildings.includes(g.selectedBuilding)) {
+      const b = g.selectedBuilding;
+      selHp.textContent = `生命 ${Math.ceil(b.hp)} / ${b.maxHp}`;
+      const upBtn = document.getElementById('btn-upgrade');
+      if (upBtn) upBtn.disabled = b.level >= 3 || g.stardust < g.upgradeCost(b);
+    }
   }
 
   _renderBuildBar() {
@@ -189,7 +211,7 @@ export class UI {
     const upCost = g.upgradeCost(b);
     this.el.selection.innerHTML = `
       <div class="sel-head"><span>${def.icon} ${def.name}</span><span class="lv">Lv.${b.level}</span></div>
-      <div class="sel-hp">生命 ${Math.ceil(b.hp)} / ${b.maxHp}</div>
+      <div class="sel-hp" id="sel-hp">生命 ${Math.ceil(b.hp)} / ${b.maxHp}</div>
       ${def.dmg ? `<div class="sel-line">伤害 <b>${Math.round(dmg)}</b> · 射程 <b>${range.toFixed(1)}</b></div>` : ''}
       ${def.income ? `<div class="sel-line">每波产出 <b>${Math.round(def.income * (1 + (b.level - 1) * 0.4))}</b> 星尘</div>` : ''}
       ${def.aura ? `<div class="sel-line">周围伤害增幅 <b>+${Math.round(def.aura * (1 + (b.level - 1) * 0.4) * 100)}%</b></div>` : ''}

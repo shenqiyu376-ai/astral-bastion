@@ -24,7 +24,18 @@ export const RACES = {
         name: '机械军团',
         icon: '⚙️',
         desc: '所有炮塔攻速 +40%，壁垒生命翻倍，建筑自动修复速度 ×2',
-        apply: (s) => { s.mods.rate *= 1.4; s.mods.wallHp *= 2; s.mods.regen *= 2; }
+        apply: (s) => {
+          s.mods.rate *= 1.4;
+          s.mods.wallHp *= 2;
+          s.mods.regen *= 2;
+          // 已建成的壁垒同步翻倍，避免只对新建筑生效
+          for (const b of s.buildings) {
+            if (BUILDINGS[b.type].kind === 'wall') {
+              b.maxHp = Math.round(b.maxHp * 2);
+              b.hp = Math.min(b.maxHp, b.hp * 2);
+            }
+          }
+        }
       },
       {
         id: 'human_holy',

@@ -245,7 +245,19 @@ export class World {
     bar.userData.fg.scale.x = Math.max(0.001, r);
     bar.userData.fg.position.x = -bar.userData.width * (1 - r) / 2;
     if (color) bar.userData.fg.material.color.setHex(color);
-    bar.visible = r < 0.999;
+    bar.visible = r > 0.001 && r < 0.999;
+  }
+
+  disposeObject(obj) {
+    if (!obj) return;
+    this.scene.remove(obj);
+    obj.traverse((child) => {
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) {
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const m of mats) m.dispose();
+      }
+    });
   }
 
   createBuildingMesh(typeId, level, color) {

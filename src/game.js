@@ -106,15 +106,20 @@ export class Game {
   }
 
   clearEntities() {
-    for (const b of this.buildings) this.world.scene.remove(b.mesh);
-    for (const e of this.enemies) this.world.scene.remove(e.mesh);
-    for (const g of this.guardians) this.world.scene.remove(g.mesh);
-    if (this.coreMesh) this.world.scene.remove(this.coreMesh);
+    for (const b of this.buildings) this.world.disposeObject(b.mesh);
+    for (const e of this.enemies) this.world.disposeObject(e.mesh);
+    for (const g of this.guardians) this.world.disposeObject(g.mesh);
+    if (this.coreMesh) this.world.disposeObject(this.coreMesh);
+    this.world.setHover(null);
+    this.world.setRangeRing(null);
     this.buildings = [];
     this.enemies = [];
     this.guardians = [];
     this.spawnQueue = [];
     this.coreMesh = null;
+    this.hoverCell = null;
+    this.banishLeft = 0;
+    this.win = false;
   }
 
   start(raceId) {
@@ -234,7 +239,7 @@ export class Game {
   }
 
   _buildMesh(b) {
-    if (b.mesh) this.world.scene.remove(b.mesh);
+    if (b.mesh) this.world.disposeObject(b.mesh);
     const def = BUILDINGS[b.type];
     b.mesh = this.world.createBuildingMesh(b.type, b.level, def.color);
     const p = this.world.gridToWorld(b.gx, b.gz);
@@ -270,7 +275,7 @@ export class Game {
     let refund = Math.round(def.cost * 0.5);
     for (let i = 1; i < b.level; i++) refund += Math.round(def.cost * 0.75 * i * 0.5);
     this.stardust += refund;
-    this.world.scene.remove(b.mesh);
+    this.world.disposeObject(b.mesh);
     this.buildings = this.buildings.filter(x => x !== b);
     this.selectedBuilding = null;
     this.ui?.toast(`拆除返还 ${refund} 星尘`);
@@ -350,7 +355,7 @@ export class Game {
       this.stardust += e.reward + (this.mods.killBonus || 0);
       if (this.mods.lifesteal) this.coreHp = Math.min(this.coreMax, this.coreHp + this.mods.lifesteal);
       this.world.spawnParticles(new THREE.Vector3(p.x, p.y, p.z), e.boss ? 0xef4444 : 0xffd24d, e.boss ? 28 : 9, 3);
-      this.world.scene.remove(e.mesh);
+      this.world.disposeObject(e.mesh);
       this.enemies = this.enemies.filter(x => x !== e);
       this.sfx('kill');
     }
@@ -476,7 +481,7 @@ export class Game {
         for (const e of [...this.enemies]) {
           if (Math.hypot(e.x - g.x, e.z - g.z) < 2.6) this._damageEnemy(e, 28, 0xff6b4a);
         }
-        this.world.scene.remove(g.mesh);
+        this.world.disposeObject(g.mesh);
         this.guardians = this.guardians.filter(x => x !== g);
       } else {
         this.world.setHealthBar(g.mesh.userData.bar, g.hp / g.maxHp, 0xff8c5a);
@@ -520,9 +525,10 @@ export class Game {
             this.world.spawnParticles(new THREE.Vector3(e.x, 0.7, e.z), 0xffa64d, 4, 1.2);
             if (blocker.hp <= 0) {
               this.world.spawnParticles(blocker.mesh.position, BUILDINGS[blocker.type].color, 16, 2.8);
-              this.world.scene.remove(blocker.mesh);
+              this.world.disposeObject(blocker.mesh);
               this.buildings = this.buildings.filter(x => x !== blocker);
               if (this.selectedBuilding === blocker) this.selectedBuilding = null;
+              this.ui?.sync();
             }
           } else {
             this.coreHp = Math.max(0, this.coreHp - e.dmg);
@@ -586,12 +592,19 @@ export class Game {
     this.ui?.sync();
   }
 
+  _syncBuildingBars() {
+    for (const b of this.buildings) {
+      this.world.setHealthBar(b.mesh.userData.bar, b.hp / b.maxHp, 0x5cd6a0);
+    }
+  }
+
   chooseBranch(branchId) {
     if (this.state !== 'branch') return;
     const branch = this.race.branches.find(b => b.id === branchId);
     if (!branch) return;
     this.branch = branch;
     branch.apply(this);
+    this._syncBuildingBars();
     this.sfx('reward');
     this.ui?.toast(`进化完成：${branch.name}`);
     this._offerRelics();
@@ -602,6 +615,7 @@ export class Game {
     const relic = this.relicChoices.find(r => r.id === relicId);
     if (!relic) return;
     relic.apply(this);
+    this._syncBuildingBars();
     this.relics.push(relic);
     this.sfx('reward');
     this.wave++;
@@ -645,5 +659,12 @@ export class Game {
     this.world.updateCamera(dt);
     this.world.update(dt);
     this.world.render();
+
+    // 战斗中实时刷新 HUD 数值（核心生命 / 星尘 / 击杀 / 选中建筑生命）
+    this._hudTimer = (this._hudTimer || 0) + dt;
+    if (this._hudTimer >= 0.1) {
+      this._hudTimer = 0;
+      this.ui?.syncHud();
+    }
   }
 }
