@@ -1,0 +1,259 @@
+import { RACES, BUILDINGS, MAX_WAVE } from './config.js';
+
+export class UI {
+  constructor(game) {
+    this.game = game;
+    this.el = {
+      hud: document.getElementById('hud'),
+      wave: document.getElementById('stat-wave'),
+      phase: document.getElementById('stat-phase'),
+      coreFill: document.getElementById('core-fill'),
+      coreText: document.getElementById('core-text'),
+      dust: document.getElementById('stat-dust'),
+      kills: document.getElementById('stat-kills'),
+      race: document.getElementById('stat-race'),
+      relicList: document.getElementById('relic-list'),
+      buildBar: document.getElementById('build-bar'),
+      selection: document.getElementById('selection-panel'),
+      waveBtn: document.getElementById('wave-btn'),
+      modal: document.getElementById('modal-layer'),
+      toast: document.getElementById('toast'),
+      muteBtn: document.getElementById('mute-btn'),
+      pauseBtn: document.getElementById('pause-btn'),
+      menuBtn: document.getElementById('menu-btn'),
+      helpBtn: document.getElementById('help-btn'),
+      canvas: document.getElementById('game-canvas')
+    };
+    this.toastTimer = null;
+    this.showHelp = false;
+    this.bind();
+    this.sync();
+  }
+
+  bind() {
+    const g = this.game;
+    this.el.canvas.addEventListener('pointermove', (e) => g.onPointerMove(e.clientX, e.clientY));
+    this.el.canvas.addEventListener('click', (e) => g.onPointerClick(e.clientX, e.clientY));
+    this.el.canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      g.selectedTool = null;
+      this.sync();
+    });
+    this.el.waveBtn.addEventListener('click', () => g.startWave());
+    this.el.muteBtn.addEventListener('click', () => { g.muted = !g.muted; this.sync(); });
+    this.el.pauseBtn.addEventListener('click', () => {
+      if (g.state === 'build' || g.state === 'battle') { g.paused = !g.paused; this.sync(); }
+    });
+    this.el.menuBtn.addEventListener('click', () => {
+      if (confirm('返回主菜单将放弃当前进度，确定吗？')) g.backToMenu();
+    });
+    this.el.helpBtn.addEventListener('click', () => { this.showHelp = !this.showHelp; this.sync(); });
+  }
+
+  toast(msg) {
+    this.el.toast.textContent = msg;
+    this.el.toast.classList.add('show');
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => this.el.toast.classList.remove('show'), 2200);
+  }
+
+  sync() {
+    const g = this.game;
+    const inGame = g.state !== 'menu';
+    this.el.hud.classList.toggle('hidden', !inGame);
+    this.el.buildBar.classList.toggle('hidden', !inGame);
+    this.el.waveBtn.classList.toggle('hidden', g.state !== 'build');
+
+    if (inGame) {
+      this.el.wave.textContent = `${g.wave} / ${MAX_WAVE}`;
+      this.el.phase.textContent = g.state === 'battle' ? '⚔️ 战斗中' : g.state === 'build' ? '🔨 建造阶段' : '✨ 选择强化';
+      this.el.coreFill.style.width = `${Math.max(0, (g.coreHp / g.coreMax) * 100)}%`;
+      this.el.coreText.textContent = `${Math.ceil(g.coreHp)} / ${g.coreMax}`;
+      this.el.dust.textContent = `✦ ${g.stardust}`;
+      this.el.kills.textContent = g.kills;
+      this.el.race.innerHTML = `${g.race.icon} ${g.race.name}${g.branch ? ` · ${g.branch.icon}${g.branch.name}` : ''}`;
+      this.el.race.style.color = g.race.accent;
+      this.el.waveBtn.textContent = `▶ 开始第 ${g.wave} 波${g.wave % 5 === 0 ? '（BOSS）' : ''}  [空格]`;
+      this.el.muteBtn.textContent = g.muted ? '🔇' : '🔊';
+      this.el.pauseBtn.textContent = g.paused ? '▶' : '⏸';
+      this.el.relicList.innerHTML = g.relics.map(r => `<span class="relic-chip" title="${r.name}：${r.desc}">${r.icon}</span>`).join('');
+      this._renderBuildBar();
+      this._renderSelection();
+    } else {
+      this.el.selection.innerHTML = '';
+      this.el.relicList.innerHTML = '';
+    }
+    this._renderModal();
+  }
+
+  _renderBuildBar() {
+    const g = this.game;
+    this.el.buildBar.innerHTML = g.availableBuildings().map(b => {
+      const can = g.stardust >= b.cost;
+      const active = g.selectedTool === b.id;
+      return `<button class="build-btn ${active ? 'active' : ''} ${can ? '' : 'disabled'}" data-tool="${b.id}" title="${b.desc}">
+        <span class="key">${b.key}</span>
+        <span class="icon">${b.icon}</span>
+        <span class="name">${b.name}</span>
+        <span class="cost">✦ ${b.cost}</span>
+      </button>`;
+    }).join('');
+    this.el.buildBar.querySelectorAll('[data-tool]').forEach(btn => {
+      btn.addEventListener('click', () => this.game.selectTool(btn.dataset.tool));
+    });
+  }
+
+  _renderSelection() {
+    const g = this.game;
+    const b = g.selectedBuilding;
+    if (!b || !g.buildings.includes(b)) {
+      this.el.selection.innerHTML = '';
+      return;
+    }
+    const def = BUILDINGS[b.type];
+    const dmg = g._buildingDamage(b);
+    const range = g._buildingRange(b);
+    const upCost = g.upgradeCost(b);
+    this.el.selection.innerHTML = `
+      <div class="sel-head"><span>${def.icon} ${def.name}</span><span class="lv">Lv.${b.level}</span></div>
+      <div class="sel-hp">生命 ${Math.ceil(b.hp)} / ${b.maxHp}</div>
+      ${def.dmg ? `<div class="sel-line">伤害 <b>${Math.round(dmg)}</b> · 射程 <b>${range.toFixed(1)}</b></div>` : ''}
+      ${def.income ? `<div class="sel-line">每波产出 <b>${Math.round(def.income * (1 + (b.level - 1) * 0.4))}</b> 星尘</div>` : ''}
+      ${def.aura ? `<div class="sel-line">周围伤害增幅 <b>+${Math.round(def.aura * (1 + (b.level - 1) * 0.4) * 100)}%</b></div>` : ''}
+      <div class="sel-desc">${def.desc}</div>
+      <div class="sel-actions">
+        <button id="btn-upgrade" ${b.level >= 3 || g.stardust < upCost ? 'disabled' : ''}>${b.level >= 3 ? '已满级' : `升级 ✦${upCost} [U]`}</button>
+        <button id="btn-sell" class="danger">拆除 [Del]</button>
+      </div>`;
+    document.getElementById('btn-upgrade')?.addEventListener('click', () => g.upgradeSelected());
+    document.getElementById('btn-sell')?.addEventListener('click', () => g.sellSelected());
+  }
+
+  _renderModal() {
+    const g = this.game;
+    const m = this.el.modal;
+    if (g.state === 'menu') {
+      const best = g.bestWave ? `<p class="best">历史最高波次：第 ${g.bestWave} 波</p>` : '';
+      m.classList.remove('hidden');
+      m.innerHTML = `
+        <div class="modal wide">
+          <div class="eyebrow">THREE.JS · ROGUELIKE · BASE BUILDING</div>
+          <h1>星垣防线</h1>
+          <p class="subtitle">选择你的种族，在浮空星垣上建造防线，抵御 10 波虚空入侵。每波结束后三选一强化，并在第 3、7 波解锁种族进化分支。</p>
+          ${best}
+          <div class="race-grid">
+            ${Object.values(RACES).map(r => `
+              <div class="race-card" data-race="${r.id}" style="--accent:${r.accent}">
+                <div class="race-icon">${r.icon}</div>
+                <h3>${r.name}</h3>
+                <div class="tagline">${r.tagline}</div>
+                <p>${r.desc}</p>
+                <div class="meta">核心 ${r.coreHp} HP · 初始 ✦${r.startStardust}</div>
+                <div class="passive">被动：${r.passive}</div>
+                <div class="branch-preview">分支：${r.branches.map(b => `${b.icon}${b.name}`).join(' / ')}</div>
+                <button class="pick-race">选择 ${r.name}</button>
+              </div>`).join('')}
+          </div>
+          <div class="tips">操作：左键点击格子建造 / 选中 · 数字键 1-5 选建筑 · 空格开始波次 · Q/E 旋转视角 · 滚轮缩放 · U 升级 · Del 拆除 · P 暂停 · 右键取消</div>
+        </div>`;
+      m.querySelectorAll('[data-race]').forEach(card => {
+        card.querySelector('.pick-race').addEventListener('click', () => g.start(card.dataset.race));
+      });
+      return;
+    }
+
+    if (g.state === 'branch') {
+      m.classList.remove('hidden');
+      m.innerHTML = `
+        <div class="modal">
+          <div class="eyebrow" style="color:${g.race.accent}">${g.race.icon} ${g.race.name} · 种族进化</div>
+          <h2>第 ${g.wave} 波达成 · 选择进化分支</h2>
+          <p class="subtitle">进化将永久改变本局玩法，选定后不可更改。</p>
+          <div class="choice-grid two">
+            ${g.race.branches.map(b => `
+              <button class="choice-card" data-branch="${b.id}" style="--accent:${g.race.accent}">
+                <div class="choice-icon">${b.icon}</div>
+                <h3>${b.name}</h3>
+                <p>${b.desc}</p>
+              </button>`).join('')}
+          </div>
+        </div>`;
+      m.querySelectorAll('[data-branch]').forEach(btn => {
+        btn.addEventListener('click', () => g.chooseBranch(btn.dataset.branch));
+      });
+      return;
+    }
+
+    if (g.state === 'reward') {
+      m.classList.remove('hidden');
+      m.innerHTML = `
+        <div class="modal">
+          <div class="eyebrow">ROGUELIKE REWARD</div>
+          <h2>三选一强化</h2>
+          <p class="subtitle">本局的 Build 由你决定，强化效果可叠加。</p>
+          <div class="choice-grid">
+            ${g.relicChoices.map(r => `
+              <button class="choice-card" data-relic="${r.id}">
+                <div class="choice-icon">${r.icon}</div>
+                <h3>${r.name}</h3>
+                <p>${r.desc}</p>
+              </button>`).join('')}
+          </div>
+        </div>`;
+      m.querySelectorAll('[data-relic]').forEach(btn => {
+        btn.addEventListener('click', () => g.chooseRelic(btn.dataset.relic));
+      });
+      return;
+    }
+
+    if (g.state === 'over') {
+      m.classList.remove('hidden');
+      m.innerHTML = `
+        <div class="modal">
+          <div class="eyebrow">${g.win ? 'VICTORY' : 'DEFEAT'}</div>
+          <h2>${g.win ? '星垣守住了！' : '核心陨落'}</h2>
+          <p class="subtitle">${g.win ? '你击退了全部 10 波虚空入侵，成为星垣的守护者。' : `防线在第 ${g.wave} 波被突破，调整布局再来一次吧。`}</p>
+          <div class="result-grid">
+            <div><span>到达波次</span><b>${g.wave} / ${MAX_WAVE}</b></div>
+            <div><span>击杀敌人</span><b>${g.kills}</b></div>
+            <div><span>种族 / 分支</span><b>${g.race.name}${g.branch ? ' · ' + g.branch.name : ' · 未进化'}</b></div>
+            <div><span>获得强化</span><b>${g.relics.length} 项</b></div>
+            <div><span>历史最高</span><b>第 ${g.bestWave} 波</b></div>
+          </div>
+          <div class="modal-actions">
+            <button class="primary" id="btn-restart">再来一局</button>
+            <button id="btn-menu">更换种族</button>
+          </div>
+        </div>`;
+      document.getElementById('btn-restart').addEventListener('click', () => g.start(g.race.id));
+      document.getElementById('btn-menu').addEventListener('click', () => g.backToMenu());
+      return;
+    }
+
+    if (g.paused || this.showHelp) {
+      m.classList.remove('hidden');
+      m.innerHTML = `
+        <div class="modal">
+          <div class="eyebrow">${g.paused ? 'PAUSED' : '操作指南'}</div>
+          <h2>${g.paused ? '已暂停' : '玩法与操作'}</h2>
+          <div class="help-text">
+            <p><b>循环：</b>建造阶段布防 → 开始波次 → 击退敌人获得星尘 → 三选一强化 → 下一波。第 3、7 波解锁种族进化分支，第 5、10 波出现 Boss。</p>
+            <p><b>建造：</b>点击底部建筑或按 1-5，再点击地块放置；点击已有建筑可查看、升级（U）或拆除（Del）。战斗中也能临时补建。</p>
+            <p><b>视角：</b>Q / E 旋转，滚轮缩放；空格开始波次，P 暂停，Esc 取消选择，右键取消建造。</p>
+          </div>
+          <div class="modal-actions">
+            <button class="primary" id="btn-close-overlay">${g.paused ? '继续游戏' : '知道了'}</button>
+          </div>
+        </div>`;
+      document.getElementById('btn-close-overlay').addEventListener('click', () => {
+        g.paused = false;
+        this.showHelp = false;
+        this.sync();
+      });
+      return;
+    }
+
+    m.classList.add('hidden');
+    m.innerHTML = '';
+  }
+}
