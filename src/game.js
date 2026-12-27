@@ -1,709 +1,940 @@
-import * as THREE from 'three';
+// 深渊行会 · 核心状态机：地面公会 / 逐层探索 / 回合制战斗 / 事件对话 / 无限进化 / 存档
 import {
-  GRID, TILE, CENTER, MAX_WAVE, RACES, BUILDINGS, ENEMIES, RELICS,
-  defaultMods, waveComposition, enemyScale
+  RACES, STATS, XP_BASE, XP_EXP, xpNeeded, EVOLUTIONS, SLOTS, QUALITIES, SKILLS, COMMON_SKILL_IDS,
+  GUILD, EVENTS, generateNodes, generateEncounter, generateItem, createUnit, createCompanion,
+  recalcUnit, unitStats, unitPower, partyPower, recruitChance
 } from './config.js';
 
-let nextId = 1;
-const uid = () => nextId++;
+const SAVE_KEY = 'abyss_guild_save_v1';
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 export class Game {
-  constructor(world) {
-    this.world = world;
+  constructor() {
+    this.state = 'menu';
+    this.world = null;
     this.ui = null;
-    this.state = 'menu';
-    this.paused = false;
-    this.muted = false;
-    this.audioCtx = null;
-    this.time = 0;
-    this.bestWave = Number(localStorage.getItem('astral_bastion_best') || 0);
-    this.race = null;
-    this.branch = null;
-    this.buildings = [];
-    this.enemies = [];
-    this.guardians = [];
-    this.spawnQueue = [];
-    this.spawnTimer = 0;
-    this.relics = [];
-    this.selectedTool = null;
-    this.selectedBuilding = null;
-    this.hoverCell = null;
-    this.orbitKeys = new Set();
-    this._bindCameraKeys();
+    this.narrative = [];
+    this.toastMsg = '';
+    this.saveNotice = '';
+    this.tab = 'guild'; // 地面面板标签
+    this.selectedUnitUid = null;
+    this.portalOpen = false;
+    this.battle = null;
+    this.event = null;
+    this.evoChoices = [];
+    this.pendingFloorClear = false;
+    this._timer = null;
+    this.load();
   }
 
-  attachUI(ui) { this.ui = ui; }
+  attach(world, ui) { this.world = world; this.ui = ui; this.sync(); }
 
-  _bindCameraKeys() {
-    window.addEventListener('keydown', (e) => {
-      const k = e.key.toLowerCase();
-      if (k === 'q' || k === 'e') this.orbitKeys.add(k);
-      if (k === ' ') {
-        if (this.state === 'build') { e.preventDefault(); this.startWave(); }
-      }
-      if (k === 'escape') {
-        this.selectedTool = null;
-        this.selectedBuilding = null;
-        this.ui?.sync();
-      }
-      if (k === 'p' && (this.state === 'build' || this.state === 'battle')) {
-        this.paused = !this.paused;
-        this.ui?.sync();
-      }
-      const tool = Object.values(BUILDINGS).find(b => b.key === e.key && this.isBuildingAvailable(b.id));
-      if (tool && (this.state === 'build' || this.state === 'battle')) {
-        this.selectTool(tool.id);
-      }
-      if ((k === 'u' || k === 'delete' || k === 'backspace') && this.selectedBuilding) {
-        if (k === 'u') this.upgradeSelected(); else this.sellSelected();
-      }
-    });
-    window.addEventListener('keyup', (e) => this.orbitKeys.delete(e.key.toLowerCase()));
-    this.world.canvas.addEventListener('wheel', (e) => {
-      e.preventDefault();
-      this.zoomBy(Math.sign(e.deltaY) * 1.8);
-    }, { passive: false });
+  // ---------- 叙述与同步 ----------
+  say(text, speaker = '', type = 'narr') {
+    const line = { text, speaker, type };
+    this.narrative.push(line);
+    if (this.narrative.length > 80) this.narrative.shift();
+    this.ui?.narrate(line);
+    return line;
+  }
+  toast(text) { this.toastMsg = text; this.ui?.toast(text); }
+  sync() { this.ui?.sync(); this.syncWorld(); }
+  syncWorld() {
+    if (!this.world) return;
+    if (this.state === 'menu') { this.world.setTheme(1, 'dungeon'); this.world.syncUnits([], []); return; }
+    this.world.setTheme(this.depth, this.state === 'surface' ? 'surface' : 'dungeon');
+    this.world.syncUnits(this.party || [], this.battle?.enemies || []);
   }
 
-  orbitBy(dAzimuth, dElevation = 0) {
-    this.world.azimuth += dAzimuth;
-    this.world.elevation = Math.max(0.42, Math.min(1.32, this.world.elevation + dElevation));
-  }
-
-  zoomBy(delta) {
-    this.world.radius = Math.max(this.world.minRadius, Math.min(this.world.maxRadius, this.world.radius + delta));
-    this.world.userZoomed = true;
-  }
-
-  sfx(type) {
-    if (this.muted) return;
-    try {
-      this.audioCtx = this.audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-      const ctx = this.audioCtx;
-      if (ctx.state === 'suspended') ctx.resume();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      const now = ctx.currentTime;
-      const map = {
-        build: [440, 660, 0.1, 'triangle'],
-        shoot: [720, 320, 0.05, 'square'],
-        hit: [180, 90, 0.08, 'sawtooth'],
-        kill: [520, 180, 0.1, 'triangle'],
-        wave: [220, 440, 0.25, 'sine'],
-        reward: [523, 880, 0.22, 'sine'],
-        fail: [260, 80, 0.4, 'sawtooth']
-      };
-      const [f0, f1, dur, wave] = map[type] || map.shoot;
-      osc.type = wave;
-      osc.frequency.setValueAtTime(f0, now);
-      osc.frequency.exponentialRampToValueAtTime(Math.max(40, f1), now + dur);
-      gain.gain.setValueAtTime(type === 'shoot' ? 0.025 : 0.06, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + dur);
-    } catch (_) { /* 忽略音频不可用 */ }
-  }
-
-  clearEntities() {
-    for (const b of this.buildings) this.world.disposeObject(b.mesh);
-    for (const e of this.enemies) this.world.disposeObject(e.mesh);
-    for (const g of this.guardians) this.world.disposeObject(g.mesh);
-    if (this.coreMesh) this.world.disposeObject(this.coreMesh);
-    this.world.setHover(null);
-    this.world.setRangeRing(null);
-    this.buildings = [];
-    this.enemies = [];
-    this.guardians = [];
-    this.spawnQueue = [];
-    this.coreMesh = null;
-    this.hoverCell = null;
-    this.banishLeft = 0;
-    this.win = false;
-  }
-
+  // ---------- 开局与存档 ----------
   start(raceId) {
-    this.clearEntities();
-    this.race = RACES[raceId];
-    this.branch = null;
-    this.wave = 1;
-    this.coreMax = this.race.coreHp;
-    this.coreHp = this.coreMax;
-    this.stardust = this.race.startStardust;
-    this.kills = 0;
-    this.relics = [];
-    this.mods = defaultMods();
-    this.selectedTool = null;
-    this.selectedBuilding = null;
-    this.paused = false;
+    const race = RACES[raceId] || RACES.human;
+    this.hero = createUnit(raceId, race.name + '旅人', { isHero: true });
+    this.party = [this.hero];
+    this.roster = [];
+    this.guildLevel = 0;
+    this.guildName = '';
+    this.wealth = 80;
+    this.reputation = 0;
+    this.potions = 2;
+    this.depth = 0;
+    this.maxUnlockedDepth = 0;
+    this.maxDepthReached = 0;
+    this.nodes = [];
+    this.nodeIndex = 0;
+    this.battle = null;
+    this.event = null;
+    this.portalOpen = false;
+    this.pendingFloorClear = false;
+    this.narrative = [];
+    this.selectedUnitUid = this.hero.uid;
+    this.state = 'surface';
+    this.say(`你以${race.name}之身站上地牢入口的石阶。${race.tagline}。`, '旁白', 'title');
+    this.say('先整备，再下潜。地面可以创立公会，容纳更多同伴、带更多人同行。', '旁白');
+    this.save();
+    this.sync();
+  }
 
-    // 种族被动
-    if (raceId === 'human') {
-      this.mods.waveIncomeRate = 1.2;
-    } else if (raceId === 'orc') {
-      this.mods.dmg *= 1.15;
-      this.mods.killBonus = 2;
-    } else if (raceId === 'astral') {
-      this.mods.slow = 0.2;
-      this.mods.range *= 1.15;
+  save() {
+    if (!this.hero) return;
+    try {
+      const data = {
+        hero: this.hero, party: this.party, roster: this.roster, guildLevel: this.guildLevel,
+        guildName: this.guildName, wealth: this.wealth, reputation: this.reputation, potions: this.potions,
+        depth: this.depth, maxUnlockedDepth: this.maxUnlockedDepth, maxDepthReached: this.maxDepthReached,
+        nodes: this.nodes, nodeIndex: this.nodeIndex,
+        state: ['menu','gameover','victory'].includes(this.state)
+          ? (this.depth === 0 ? 'surface' : 'dungeon') : this.state,
+        narrative: this.narrative.slice(-40), selectedUnitUid: this.selectedUnitUid,
+        pendingFloorClear: this.pendingFloorClear, eventId: this.event?.def?.id || null,
+        evoChoices: this.evoChoices.map(e => e.id)
+      };
+      localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+    } catch (e) { /* 存储不可用时静默降级 */ }
+  }
+
+  load() {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (!raw) return;
+      const d = JSON.parse(raw);
+      if (!d.hero || !d.party) return;
+      this.hero = d.hero;
+      this.party = d.party;
+      this.roster = d.roster || [];
+      this.guildLevel = d.guildLevel || 0;
+      this.guildName = d.guildName || '';
+      this.wealth = d.wealth || 0;
+      this.reputation = d.reputation || 0;
+      this.potions = d.potions || 0;
+      this.depth = d.depth || 0;
+      this.maxUnlockedDepth = d.maxUnlockedDepth || 0;
+      this.maxDepthReached = d.maxDepthReached || 0;
+      this.nodes = d.nodes || [];
+      this.nodeIndex = d.nodeIndex || 0;
+      this.state = d.state || 'surface';
+      this.narrative = d.narrative || [];
+      this.selectedUnitUid = d.selectedUnitUid || this.hero.uid;
+      this.pendingFloorClear = !!d.pendingFloorClear;
+      this.evoChoices = (d.evoChoices || []).map(id => EVOLUTIONS.find(e => e.id === id)).filter(Boolean);
+      if (d.eventId) {
+        const def = EVENTS.find(e => e.id === d.eventId);
+        if (def) this.event = { def, text: def.text(this), speaker: def.speaker, ...(def.build ? def.build(this) : {}) };
+      }
+      if (this.state === 'battle') this.state = 'dungeon'; // 战斗存档回退到本层，避免复杂队列恢复
+      if (this.state === 'event' && !this.event) this.state = 'dungeon';
+      if (this.hero.hp <= 0) {
+        this.hero.hp = Math.round(this.hero.maxHp * 0.5);
+        this.hero.alive = true;
+        this.wealth = Math.round(this.wealth * 0.8);
+        this.state = 'surface';
+        this.depth = 0;
+        this.say('上次下潜你倒在深渊里，被同会用绳索拖回地面（损失 20% 财富，生命恢复一半）。', '旁白', 'warn');
+      }
+      this.loadedState = this.state;
+      this.state = 'menu';
+      this.saveNotice = '已读取上次进度';
+    } catch (e) { /* 存档损坏则忽略 */ }
+  }
+
+  backToMenu() { this.save(); this.state = 'menu'; this.sync(); }
+
+  // ---------- 地面 ----------
+  enterSurface() {
+    this._clearTimer();
+    this.depth = 0;
+    this.state = 'surface';
+    this.portalOpen = false;
+    this.battle = null;
+    this.event = null;
+    this.say('你沿石阶回到地面，风里终于有了泥土的气息。', '旁白');
+    this.save();
+    this.sync();
+  }
+
+  rest() {
+    const mult = 1 + (RACES[this.hero.raceId].eventBonus.heal || 0);
+    for (const u of this.party) {
+      u.hp = Math.min(u.maxHp, u.maxHp);
+      u.mp = Math.min(u.maxMp, u.maxMp);
+      u.alive = true;
     }
-
-    this.coreMesh = this.world.createCoreMesh(this.race.color);
-    this.coreMesh.position.set(0, 0.12, 0);
-    this.world.scene.add(this.coreMesh);
-
-    this.state = 'build';
-    this.sfx('wave');
-    this.ui?.sync();
+    this.potions = Math.max(this.potions, 2);
+    this.say(`队伍在营火旁休整完毕，生命与法力全部恢复。`, '旁白');
+    this.save();
+    this.sync();
   }
 
-  backToMenu() {
-    this.clearEntities();
-    this.state = 'menu';
-    this.ui?.sync();
+  createGuild(name) {
+    if (this.guildLevel > 0) return this.toast('已创立公会');
+    if (this.wealth < GUILD.createWealth || this.reputation < GUILD.createRep)
+      return this.toast(`需 ${GUILD.createWealth} 财富与 ${GUILD.createRep} 声誉`);
+    this.wealth -= GUILD.createWealth;
+    this.reputation -= GUILD.createRep;
+    this.guildLevel = 1;
+    this.guildName = (name || '').trim() || '深渊行会';
+    this.say(`【${this.guildName}】正式成立！可招募 ${GUILD.recruitCap(1)} 名同伴，下潜可带 ${GUILD.partyCap(1)} 名同伴。`, '公会宣告', 'good');
+    this.save(); this.sync();
   }
 
-  isBuildingAvailable(id) {
-    const b = BUILDINGS[id];
-    return !!b && (!b.race || b.race === this.race?.id);
+  upgradeGuild() {
+    if (this.guildLevel <= 0) return this.toast('尚未创立公会');
+    const cost = GUILD.upgradeCost(this.guildLevel);
+    const rep = GUILD.upgradeRep(this.guildLevel);
+    if (this.wealth < cost || this.reputation < rep) return this.toast(`升级需 ${cost} 财富与 ${rep} 声誉`);
+    this.wealth -= cost; this.reputation -= rep;
+    this.guildLevel++;
+    this.say(`【${this.guildName}】扩建至 Lv.${this.guildLevel}：可招募 ${GUILD.recruitCap(this.guildLevel)} 人，下潜同行 ${GUILD.partyCap(this.guildLevel)} 人。`, '公会宣告', 'good');
+    this.save(); this.sync();
   }
 
-  availableBuildings() {
-    return Object.values(BUILDINGS).filter(b => this.isBuildingAvailable(b.id));
+  // 编队：在地面把名册里的同伴加入/移出下潜队伍
+  togglePartyMember(uid) {
+    if (this.state !== 'surface') return this.toast('只能在地面编队');
+    if (uid === this.hero.uid) return;
+    const u = this.roster.find(x => x.uid === uid);
+    if (!u) return;
+    const cap = GUILD.partyCap(this.guildLevel);
+    if (this.party.includes(u)) {
+      this.party = this.party.filter(x => x !== u);
+      this.say(`${u.name} 留在地面待命。`, '编队');
+    } else {
+      if (this.party.length - 1 >= cap) return this.toast(`当前最多带 ${cap} 名同伴，扩建公会可提升`);
+      this.party.push(u);
+      this.say(`${u.name} 加入下潜队伍。`, '编队');
+    }
+    this.save(); this.sync();
   }
 
-  selectTool(id) {
-    if (!this.isBuildingAvailable(id)) return;
-    this.selectedTool = this.selectedTool === id ? null : id;
-    this.selectedBuilding = null;
-    this.world.setRangeRing(null);
-    this.ui?.sync();
+  // ---------- 地牢探索 ----------
+  descend(depth) {
+    this._clearTimer();
+    const target = Math.max(1, Math.min(depth, this.maxUnlockedDepth + 1));
+    this.depth = target;
+    this.maxUnlockedDepth = Math.max(this.maxUnlockedDepth, target);
+    this.maxDepthReached = Math.max(this.maxDepthReached, target);
+    this.nodes = generateNodes(target);
+    this.nodeIndex = 0;
+    this.state = 'dungeon';
+    this.battle = null;
+    this.event = null;
+    this.portalOpen = false;
+    this.world?.resetCamera();
+    this.say(`第 ${target} 层 · ${['潮湿的石阶与鼠群','骸骨堆砌的回廊','坠星余辉映照的裂隙','熔岩灼烧的深渊回廊'][Math.floor((target - 1) / 4) % 4]}`, '深度记录', 'title');
+    if (target % 5 === 0) this.say('空气骤然沉重——这一层有 Boss 守候。', '警告', 'warn');
+    this.save(); this.sync();
   }
 
-  cellOccupied(gx, gz) {
-    if (gx === CENTER && gz === CENTER) return true;
-    return this.buildings.some(b => b.gx === gx && b.gz === gz);
-  }
-
-  onPointerMove(clientX, clientY) {
-    if (this.state !== 'build' && this.state !== 'battle') return;
-    const cell = this.world.pickGrid(clientX, clientY);
-    this.hoverCell = cell;
-    if (!cell) {
-      this.world.setHover(null);
-      if (!(this.selectedBuilding && this.buildings.includes(this.selectedBuilding))) this.world.setRangeRing(null);
+  chooseNode(index) {
+    if (this.state !== 'dungeon') return;
+    const n = this.nodes[index];
+    if (!n || n.done) return;
+    this.nodeIndex = index;
+    if (n.type === 'portal') { this.portalOpen = true; this.sync(); return; }
+    if (n.type === 'battle' || n.type === 'elite' || n.type === 'boss') {
+      this.startBattle(n.type === 'boss' ? 'boss' : n.type === 'elite' ? 'elite' : 'normal', index);
       return;
     }
-    if (this.selectedTool) {
-      const ok = !this.cellOccupied(cell.gx, cell.gz) && this.stardust >= BUILDINGS[this.selectedTool].cost;
-      this.world.setHover(cell, ok ? 0x5cd6a0 : 0xff5a5a);
-      const r = this._previewRange(this.selectedTool);
-      this.world.setRangeRing(r > 0 ? cell : null, r, ok ? 0x5cd6a0 : 0xff5a5a);
-    } else if (this.selectedBuilding && this.buildings.includes(this.selectedBuilding)) {
-      // 已选中建筑时，保持显示该建筑的作用范围，不被悬停覆盖
-      this.world.setHover(cell, 0x4da6ff);
-      this._showSelectionRange();
-    } else {
-      this.world.setHover(cell, 0x4da6ff);
-      const b = this.buildings.find(x => x.gx === cell.gx && x.gz === cell.gz);
-      const r = b ? this._buildingRange(b) : 0;
-      this.world.setRangeRing(b && r > 0 ? cell : null, r, 0x4da6ff);
-    }
-  }
-
-  onPointerClick(clientX, clientY) {
-    if (this.state !== 'build' && this.state !== 'battle') return;
-    const cell = this.world.pickGrid(clientX, clientY);
-    if (!cell) return;
-    const existing = this.buildings.find(b => b.gx === cell.gx && b.gz === cell.gz);
-    if (this.selectedTool) {
-      if (existing) { this.ui?.toast('该格已被占用'); return; }
-      this.placeBuilding(this.selectedTool, cell.gx, cell.gz);
-    } else {
-      this.selectedBuilding = existing || null;
-      this._showSelectionRange();
-      this.ui?.sync();
-    }
-  }
-
-  placeBuilding(typeId, gx, gz) {
-    const def = BUILDINGS[typeId];
-    if (!def || this.stardust < def.cost) { this.ui?.toast('星尘不足'); return; }
-    if (this.cellOccupied(gx, gz)) { this.ui?.toast('该格已被占用'); return; }
-    this.stardust -= def.cost;
-    const maxHp = Math.round(def.hp * this.mods.buildingHp * (def.kind === 'wall' ? this.mods.wallHp : 1));
-    const b = {
-      id: uid(), type: typeId, gx, gz, level: 1,
-      hp: maxHp, maxHp, cooldown: 0, shotCount: 0,
-      mesh: null
-    };
-    this._buildMesh(b);
-    this.buildings.push(b);
-    this.selectedBuilding = b;
-    this._showSelectionRange(true);
-    this.sfx('build');
-    const p = this.world.gridToWorld(gx, gz);
-    this.world.spawnParticles(new THREE.Vector3(p.x, 0.5, p.z), def.color, 10, 2.2);
-    this.ui?.sync();
-  }
-
-  _buildMesh(b) {
-    if (b.mesh) this.world.disposeObject(b.mesh);
-    const def = BUILDINGS[b.type];
-    b.mesh = this.world.createBuildingMesh(b.type, b.level, def.color);
-    const p = this.world.gridToWorld(b.gx, b.gz);
-    b.mesh.position.set(p.x, 0.08, p.z);
-    this.world.scene.add(b.mesh);
-    this.world.setHealthBar(b.mesh.userData.bar, b.hp / b.maxHp, 0x5cd6a0);
-  }
-
-  upgradeCost(b) {
-    return Math.round(BUILDINGS[b.type].cost * 0.75 * b.level);
-  }
-
-  upgradeSelected() {
-    const b = this.selectedBuilding;
-    if (!b) return;
-    if (b.level >= 3) { this.ui?.toast('已达最高等级'); return; }
-    const cost = this.upgradeCost(b);
-    if (this.stardust < cost) { this.ui?.toast('星尘不足'); return; }
-    this.stardust -= cost;
-    const ratio = b.hp / b.maxHp;
-    b.level++;
-    b.maxHp = Math.round(b.maxHp * 1.35);
-    b.hp = Math.min(b.maxHp, Math.round(b.maxHp * ratio + b.maxHp * 0.15));
-    this._buildMesh(b);
-    this._showSelectionRange(true);
-    this.sfx('build');
-    this.ui?.sync();
-  }
-
-  sellSelected() {
-    const b = this.selectedBuilding;
-    if (!b) return;
-    const def = BUILDINGS[b.type];
-    let refund = Math.round(def.cost * 0.5);
-    for (let i = 1; i < b.level; i++) refund += Math.round(def.cost * 0.75 * i * 0.5);
-    this.stardust += refund;
-    this.world.disposeObject(b.mesh);
-    this.buildings = this.buildings.filter(x => x !== b);
-    this.selectedBuilding = null;
-    this.world.setRangeRing(null);
-    this.ui?.toast(`拆除返还 ${refund} 星尘`);
-    this.ui?.sync();
-  }
-
-  startWave() {
-    if (this.state !== 'build') return;
-    this.state = 'battle';
-    const reduce = this.mods.nextWaveReduce || 0;
-    const comp = waveComposition(this.wave);
-    const keep = Math.max(4, Math.round(comp.length * (1 - reduce)));
-    this.spawnQueue = comp.slice(0, keep);
-    this.spawnTimer = 0.4;
-    this.mods.nextWaveReduce = 0;
-    this.banishLeft = this.mods.banish;
-
-    if (this.mods.guardians > 0) this._summonGuardians();
-
-    this.sfx('wave');
-    this.ui?.toast(`第 ${this.wave} 波来袭${this.wave % 5 === 0 ? ' · 警告：虚空巨兽出现！' : ''}`);
-    this.ui?.sync();
-  }
-
-  _summonGuardians() {
-    const spots = [
-      [CENTER - 1, CENTER], [CENTER + 1, CENTER],
-      [CENTER, CENTER - 1], [CENTER, CENTER + 1]
-    ];
-    for (let i = 0; i < this.mods.guardians; i++) {
-      const [gx, gz] = spots[i % spots.length];
-      const p = this.world.gridToWorld(gx, gz);
-      const mesh = this.world.createGuardianMesh();
-      mesh.position.set(p.x + (i >= 4 ? 0.5 : 0), 0.08, p.z);
-      this.world.scene.add(mesh);
-      this.guardians.push({ id: uid(), hp: 160, maxHp: 160, x: mesh.position.x, z: mesh.position.z, mesh, attackTimer: 0 });
-    }
-  }
-
-  _spawnEnemy(typeId) {
-    const def = ENEMIES[typeId];
-    const scale = enemyScale(this.wave);
-    const maxHp = Math.round(def.hp * scale);
-    const edge = Math.floor(Math.random() * 4);
-    const span = (GRID * TILE) / 2 + 1.6;
-    let x, z;
-    const t = (Math.random() - 0.5) * span * 1.6;
-    if (edge === 0) { x = t; z = -span; }
-    else if (edge === 1) { x = t; z = span; }
-    else if (edge === 2) { x = -span; z = t; }
-    else { x = span; z = t; }
-    const mesh = this.world.createEnemyMesh(typeId, def.color, def.size, !!def.flying);
-    mesh.position.set(x, mesh.position.y, z);
-    this.world.scene.add(mesh);
-    this.enemies.push({
-      id: uid(), type: typeId, hp: maxHp, maxHp, x, z,
-      speed: def.speed * this.mods.enemySpeed,
-      dmg: def.dmg * (1 + (this.wave - 1) * 0.1),
-      reward: def.reward,
-      armor: def.armor || 0,
-      flying: !!def.flying,
-      boss: !!def.boss,
-      attackTimer: 0,
-      slow: 0,
-      mesh
-    });
-  }
-
-  _damageEnemy(e, amount, sourceColor) {
-    const dmg = Math.max(1, amount - (e.armor || 0));
-    e.hp -= dmg;
-    const p = e.mesh.position;
-    this.world.setHealthBar(e.mesh.userData.bar, e.hp / e.maxHp, e.boss ? 0xff5555 : 0xffa64d);
-    this.world.spawnParticles(new THREE.Vector3(p.x, p.y, p.z), sourceColor || 0xffffff, 3, 1.2);
-    if (e.hp <= 0) {
-      this.kills++;
-      this.stardust += e.reward + (this.mods.killBonus || 0);
-      if (this.mods.lifesteal) this.coreHp = Math.min(this.coreMax, this.coreHp + this.mods.lifesteal);
-      this.world.spawnParticles(new THREE.Vector3(p.x, p.y, p.z), e.boss ? 0xef4444 : 0xffd24d, e.boss ? 28 : 9, 3);
-      this.world.disposeObject(e.mesh);
-      this.enemies = this.enemies.filter(x => x !== e);
-      this.sfx('kill');
-    }
-  }
-
-  _auraBonus(b) {
-    if (this.race?.id !== 'orc') return 1;
-    const totems = this.buildings.filter(o => {
-      if (o.type !== 'totem') return false;
-      const p1 = this.world.gridToWorld(o.gx, o.gz);
-      const p2 = this.world.gridToWorld(b.gx, b.gz);
-      return Math.hypot(p1.x - p2.x, p1.z - p2.z) <= this._buildingRange(o);
-    });
-    return 1 + totems.reduce((s, t) => s + (1 + (t.level - 1) * 0.4) * BUILDINGS.totem.aura, 0);
-  }
-
-  _resonanceBonus(b) {
-    if (!this.mods.resonance) return 1;
-    const neighbors = this.buildings.filter(o => o !== b && Math.abs(o.gx - b.gx) <= 1 && Math.abs(o.gz - b.gz) <= 1);
-    return neighbors.length > 0 ? 1.25 : 1;
-  }
-
-  _buildingDamage(b) {
-    const def = BUILDINGS[b.type];
-    return def.dmg * (1 + (b.level - 1) * 0.4) * this.mods.dmg * this._auraBonus(b) * this._resonanceBonus(b);
-  }
-
-  // 建筑的实际作用范围（战斗判定与范围显示共用同一来源）
-  _buildingRange(b) {
-    const def = BUILDINGS[b.type];
-    if (def.aura) return def.auraRange * TILE;
-    return def.range * this.mods.range;
-  }
-
-  _previewRange(typeId) {
-    const def = BUILDINGS[typeId];
-    if (!def) return 0;
-    if (def.aura) return def.auraRange * TILE;
-    return def.range * this.mods.range;
-  }
-
-  _showSelectionRange(force = false) {
-    if (this.selectedTool && !force) return; // 建造预览时由悬停逻辑控制范围环
-    const b = this.selectedBuilding;
-    if (!b || !this.buildings.includes(b) || (this.state !== 'build' && this.state !== 'battle')) {
-      this.world.setRangeRing(null);
+    if (n.type === 'event') { this.startEvent(index); return; }
+    if (n.type === 'treasure') {
+      n.done = true;
+      const item = generateItem(this.depth, Math.random, Math.random() < this.hero.evo.luck ? 'rare' : null);
+      const gold = Math.round((18 + this.depth * 9) * rnd(0.8, 1.3));
+      this.hero.inventory.push(item);
+      this.addWealth(gold);
+      this.say(`宝箱里躺着【${item.name}】与 ${gold} 财富。`, '探索', 'good');
+      this.afterNode();
       return;
     }
-    const radius = this._buildingRange(b);
-    this.world.setRangeRing(radius > 0 ? { gx: b.gx, gz: b.gz } : null, radius, this.race?.color || 0x5cd6a0);
-  }
-
-  _updateBuildings(dt) {
-    if (this.race?.id === 'human') {
-      for (const b of this.buildings) {
-        if (b.hp < b.maxHp) {
-          b.hp = Math.min(b.maxHp, b.hp + 1.5 * this.mods.regen * dt);
-          this.world.setHealthBar(b.mesh.userData.bar, b.hp / b.maxHp, 0x5cd6a0);
-        }
+    if (n.type === 'rest') {
+      n.done = true;
+      const mult = 1 + (RACES[this.hero.raceId].eventBonus.heal || 0);
+      for (const u of this.party) {
+        u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * 0.3 * mult));
+        u.mp = Math.min(u.maxMp, u.mp + Math.round(u.maxMp * 0.5 * mult));
       }
-    }
-
-    for (const b of this.buildings) {
-      const def = BUILDINGS[b.type];
-      if (def.kind !== 'tower' || !def.dmg) continue;
-      b.cooldown -= dt;
-      if (b.cooldown > 0) continue;
-      const p = this.world.gridToWorld(b.gx, b.gz);
-      const range = this._buildingRange(b);
-      const candidates = this.enemies.filter(e => Math.hypot(e.x - p.x, e.z - p.z) <= range);
-      if (!candidates.length) continue;
-      // 优先打最接近核心的敌人
-      candidates.sort((a, c) => Math.hypot(a.x, a.z) - Math.hypot(c.x, c.z));
-      const target = candidates[0];
-      b.cooldown = def.rate / this.mods.rate;
-      b.shotCount++;
-
-      const dmg = this._buildingDamage(b);
-      const color = def.color;
-      const from = new THREE.Vector3(p.x, 1.4, p.z);
-      const to = new THREE.Vector3(target.x, target.mesh.position.y, target.z);
-      this.world.addBeam(from, to, color, def.id === 'prism' ? 0.22 : 0.13);
-
-      // 炮口朝向目标
-      const turret = b.mesh.userData.turret;
-      if (turret && turret.isGroup) turret.rotation.y = Math.atan2(target.x - p.x, target.z - p.z);
-
-      const splash = (def.splash ? def.splash * this.mods.splash : 0) + this.mods.globalSplash;
-      if (splash > 0) {
-        for (const e of [...this.enemies]) {
-          if (Math.hypot(e.x - target.x, e.z - target.z) <= splash) {
-            this._damageEnemy(e, dmg * (e === target ? 1 : 0.65), color);
-          }
-        }
-        this.world.spawnParticles(to, 0xffa64d, 10, 2.6);
-      } else {
-        const pierce = (def.pierce || 0) + this.mods.pierceBonus;
-        const hits = [target];
-        if (pierce > 0) {
-          const dir = new THREE.Vector3(target.x - p.x, 0, target.z - p.z).normalize();
-          for (const e of candidates) {
-            if (hits.includes(e)) continue;
-            const proj = (e.x - p.x) * dir.x + (e.z - p.z) * dir.z;
-            const perp = Math.abs((e.x - p.x) * -dir.z + (e.z - p.z) * dir.x);
-            if (proj > 0 && perp < 1.1) {
-              hits.push(e);
-              this.world.addBeam(to, new THREE.Vector3(e.x, e.mesh.position.y, e.z), color, 0.16);
-              if (hits.length > pierce) break;
-            }
-          }
-        }
-        for (const e of hits) this._damageEnemy(e, dmg, color);
-
-        if (this.mods.chain > 0 && (def.id === 'arrow' || def.id === 'bastion') && Math.random() < this.mods.chain) {
-          const near = this.enemies.filter(e => !hits.includes(e) && Math.hypot(e.x - target.x, e.z - target.z) < 3.2);
-          if (near.length) {
-            this.world.addBeam(to, new THREE.Vector3(near[0].x, near[0].mesh.position.y, near[0].z), 0x7dd3fc, 0.15);
-            this._damageEnemy(near[0], dmg * 0.6, 0x7dd3fc);
-          }
-        }
-      }
-
-      if (this.mods.slow) target.slow = Math.max(target.slow, this.mods.slow);
-      if (this.mods.burstEvery && b.shotCount % this.mods.burstEvery === 0) {
-        this.world.spawnParticles(to, 0xb47cff, 14, 3);
-        for (const e of [...this.enemies]) {
-          if (Math.hypot(e.x - target.x, e.z - target.z) < 3.0) this._damageEnemy(e, dmg * 1.2, 0xb47cff);
-        }
-      }
-      this.sfx('shoot');
+      this.say('燃料尚足，队伍在安全屋短暂歇脚，恢复了不少体力。', '探索', 'good');
+      this.afterNode();
     }
   }
 
-  _updateGuardians(dt) {
-    for (const g of [...this.guardians]) {
-      g.attackTimer -= dt;
-      const near = this.enemies.find(e => !e.flying && Math.hypot(e.x - g.x, e.z - g.z) < 1.6);
-      if (near && g.attackTimer <= 0) {
-        g.attackTimer = 0.8;
-        this._damageEnemy(near, 14 * this.mods.dmg, 0xff8c5a);
-      }
-      if (g.hp <= 0) {
-        this.world.spawnParticles(new THREE.Vector3(g.x, 0.8, g.z), 0xff6b4a, 16, 2.8);
-        for (const e of [...this.enemies]) {
-          if (Math.hypot(e.x - g.x, e.z - g.z) < 2.6) this._damageEnemy(e, 28, 0xff6b4a);
-        }
-        this.world.disposeObject(g.mesh);
-        this.guardians = this.guardians.filter(x => x !== g);
-      } else {
-        this.world.setHealthBar(g.mesh.userData.bar, g.hp / g.maxHp, 0xff8c5a);
-      }
-    }
-  }
-
-  _updateEnemies(dt) {
-    for (const e of [...this.enemies]) {
-      e.attackTimer -= dt;
-      const dist = Math.hypot(e.x, e.z);
-
-      // 虚空放逐
-      if (this.banishLeft > 0 && dist < 3.0) {
-        this.banishLeft--;
-        const scale = 12 / Math.max(0.1, dist);
-        e.x *= scale; e.z *= scale;
-        this.world.spawnParticles(new THREE.Vector3(e.x, 1, e.z), 0xb47cff, 12, 2.5);
-        this._damageEnemy(e, 45, 0xb47cff);
-        this.ui?.toast('虚空放逐！');
-        if (!this.enemies.includes(e)) continue;
-      }
-
-      // 优先攻击近处守卫
-      const guardian = !e.flying && this.guardians.find(g => Math.hypot(e.x - g.x, e.z - g.z) < 1.15);
-      const blocker = !e.flying && this.buildings.find(b => {
-        const p = this.world.gridToWorld(b.gx, b.gz);
-        return Math.hypot(e.x - p.x, e.z - p.z) < 1.15;
-      });
-
-      if (guardian || blocker || dist < 1.35) {
-        if (e.attackTimer <= 0) {
-          e.attackTimer = e.boss ? 1.1 : 0.9;
-          if (guardian) {
-            guardian.hp -= e.dmg;
-            this.world.spawnParticles(new THREE.Vector3(guardian.x, 0.9, guardian.z), 0xff8c5a, 4, 1.2);
-          } else if (blocker) {
-            const red = 1 - this.mods.damageReduction;
-            blocker.hp -= e.dmg * red;
-            this.world.setHealthBar(blocker.mesh.userData.bar, blocker.hp / blocker.maxHp, 0xffa64d);
-            this.world.spawnParticles(new THREE.Vector3(e.x, 0.7, e.z), 0xffa64d, 4, 1.2);
-            if (blocker.hp <= 0) {
-              this.world.spawnParticles(blocker.mesh.position, BUILDINGS[blocker.type].color, 16, 2.8);
-              this.world.disposeObject(blocker.mesh);
-              this.buildings = this.buildings.filter(x => x !== blocker);
-              if (this.selectedBuilding === blocker) {
-                this.selectedBuilding = null;
-                this.world.setRangeRing(null);
-              }
-              this.ui?.sync();
-            }
-          } else {
-            this.coreHp = Math.max(0, this.coreHp - e.dmg);
-            this.world.spawnParticles(new THREE.Vector3(0, 1.4, 0), 0xff5555, 6, 1.8);
-            this.sfx('hit');
-          }
-        }
-      } else {
-        const slowFactor = 1 - (e.slow || 0);
-        e.slow = Math.max(0, (e.slow || 0) - dt * 0.6);
-        const step = e.speed * slowFactor * dt;
-        e.x -= (e.x / dist) * step;
-        e.z -= (e.z / dist) * step;
-      }
-
-      e.mesh.position.x = e.x;
-      e.mesh.position.z = e.z;
-      if (e.flying) e.mesh.position.y = 1.85 + Math.sin(this.time * 4 + e.id) * 0.22;
-      if (e.mesh.userData.ring) e.mesh.userData.ring.rotation.z += dt * 1.6;
-      e.mesh.userData.body.rotation.y = Math.atan2(-e.x, -e.z);
-
-      if (this.coreHp <= 0) {
-        this._finish(false);
+  afterNode() {
+    this.save();
+    const bossNode = this.nodes.find(n => n.type === 'boss');
+    const cleared = this.nodes.every(n => n.done) && (!bossNode || bossNode.done);
+    if (cleared) {
+      this.pendingFloorClear = true;
+      if (this.depth % 3 === 0) {
+        this._offerEvolution();
         return;
       }
+      this.say(`第 ${this.depth} 层已肃清。可继续深入，或经传送机关返回地面。`, '深度记录', 'good');
+    }
+    this.sync();
+  }
+
+  // ---------- 无限进化 ----------
+  _offerEvolution() {
+    const pool = [...EVOLUTIONS].sort(() => Math.random() - 0.5).slice(0, 3);
+    this.evoChoices = pool;
+    this.state = 'evolution';
+    this.say(`深层共鸣涌上血脉——第 ${this.depth} 层进化觉醒，选择一项永久叠层。`, '进化', 'title');
+    this.sync();
+  }
+
+  chooseEvolution(id) {
+    if (this.state !== 'evolution') return;
+    const evo = EVOLUTIONS.find(e => e.id === id);
+    if (!evo || !this.evoChoices.some(e => e.id === id)) return;
+    const before = { ...this.hero.evo, stats: { ...this.hero.stats } };
+    evo.apply(this.hero);
+    this.hero.evoCount++;
+    recalcUnit(this.hero);
+    this.hero.hp = Math.min(this.hero.maxHp, this.hero.hp + Math.round(this.hero.maxHp * 0.15));
+    this.pendingFloorClear = false;
+    this.state = 'dungeon';
+    this.evoChoices = [];
+    this.say(`进化完成：【${evo.name}】已永久生效（累计进化 ${this.hero.evoCount} 次）。${evo.desc}`, '进化', 'good');
+    this.save(); this.sync();
+  }
+
+  // 传送机关
+  travelTo(depth) {
+    const target = Number(depth);
+    if (target < 0 || target > this.maxUnlockedDepth) return this.toast('该层尚未解锁');
+    this.portalOpen = false;
+    if (target === 0) { this.enterSurface(); return; }
+    this.descend(target);
+  }
+
+  // ---------- 回合制战斗 ----------
+  startBattle(tier, nodeIdx) {
+    this._clearTimer();
+    const enemies = generateEncounter(this.depth, tier);
+    this.battle = {
+      tier, nodeIdx, enemies, queue: [], idx: 0, round: 1, busy: false,
+      log: [], canFlee: tier === 'normal', targetUid: enemies[0]?.uid
+    };
+    this.state = 'battle';
+    for (const u of this.party) {
+      u.shieldTurns = 0; u.tauntTurns = 0; u.rallyTurns = 0; u.poisonTurns = 0;
+      u.shield = 0; u.cooldowns = {};
+      u.alive = u.hp > 0;
+    }
+    if (tier === 'boss' && enemies[0]?.quote) this.say(enemies[0].quote, enemies[0].name, 'boss');
+    else this.say(`${enemies.map(e => e.name).join('、')} 挡住了去路！`, '遭遇', 'warn');
+    this._buildQueue();
+    this.sync();
+    this._step();
+  }
+
+  _buildQueue() {
+    if (!this.battle) return;
+    const actors = [
+      ...this.party.filter(u => u.alive && u.hp > 0).map(u => ({ uid: u.uid, side: 'party', init: u.init + rnd(0, 2) })),
+      ...this.battle.enemies.filter(e => e.alive && e.hp > 0).map(e => ({ uid: e.uid, side: 'enemy', init: 5 + rnd(0, 8) }))
+    ];
+    actors.sort((a, b) => b.init - a.init);
+    this.battle.queue = actors;
+    this.battle.idx = 0;
+  }
+
+  currentActor() {
+    const q = this.battle?.queue;
+    if (!q || this.battle.idx >= q.length) return null;
+    const cur = q[this.battle.idx];
+    const unit = cur.side === 'party' ? this.party.find(u => u.uid === cur.uid) : this.battle.enemies.find(e => e.uid === cur.uid);
+    return (unit && unit.hp > 0) ? { ...cur, unit } : null;
+  }
+
+  _step() {
+    if (this.state !== 'battle' || !this.battle) return;
+    if (this._checkBattleEnd()) return;
+    let cur = this.currentActor();
+    if (!cur) {
+      // 回合末：中毒、再生、护盾计时
+      this._endOfRound();
+      if (this._checkBattleEnd()) return;
+      this.battle.round++;
+      this._buildQueue();
+      cur = this.currentActor();
+    }
+    if (!cur) return;
+    if (cur.side === 'party') {
+      this.battle.busy = false;
+      this.sync();
+    } else {
+      this.battle.busy = true;
+      this.sync();
+      this._timer = setTimeout(() => this._enemyTurn(cur.unit), 420);
     }
   }
 
-  _endWave() {
-    const mineIncome = this.buildings
-      .filter(b => b.type === 'mine')
-      .reduce((s, b) => s + BUILDINGS.mine.income * (1 + (b.level - 1) * 0.4), 0);
-    const base = 16 + this.wave * 3;
-    const gain = Math.round((base + mineIncome + this.mods.waveIncome) * (this.mods.waveIncomeRate || 1));
-    this.stardust += gain;
-    if (this.mods.waveHeal) this.coreHp = Math.min(this.coreMax, this.coreHp + this.mods.waveHeal);
-    this.bestWave = Math.max(this.bestWave, this.wave);
-    localStorage.setItem('astral_bastion_best', String(this.bestWave));
+  _endOfRound() {
+    for (const u of [...this.party, ...this.battle.enemies]) {
+      if (u.hp <= 0) continue;
+      if (u.poisonTurns > 0) {
+        u.poisonTurns--;
+        const d = Math.max(1, Math.round(u.maxHp * 0.04));
+        u.hp = Math.max(0, u.hp - d);
+        this.world?.floatText(`-${d}`, u.uid, '#a3e635');
+        if (u.hp <= 0) { u.alive = false; this.say(`${u.name} 因中毒倒下。`, '战报'); }
+      }
+      if (u.evo?.regen && u.hp > 0) {
+        const heal = Math.max(1, Math.round(u.maxHp * u.evo.regen));
+        u.hp = Math.min(u.maxHp, u.hp + heal);
+        this.world?.floatText(`+${heal}`, u.uid, '#4ade80');
+      }
+      if (u.shieldTurns > 0) { u.shieldTurns--; if (u.shieldTurns === 0) u.shield = 0; }
+      if (u.tauntTurns > 0) u.tauntTurns--;
+      if (u.rallyTurns > 0) u.rallyTurns--;
+    }
+    this.syncWorld();
+  }
 
-    if (this.wave >= MAX_WAVE) {
-      this._finish(true);
+  _calcDamage(attacker, defender, mult = 1, opts = {}) {
+    const isHeroSide = this.party.includes(attacker);
+    const evo = isHeroSide ? this.hero.evo : { dmg: 0, critDmg: 0, pierce: 0 };
+    let bonus = 1 + (evo.dmg || 0) + (attacker.evo?.dmg || 0);
+    if (attacker.rallyTurns > 0) bonus += 0.2;
+    if (isHeroSide && attacker.raceId === 'beast') {
+      bonus += Math.floor((1 - attacker.hp / attacker.maxHp) * 10) * 0.06;
+    }
+    const base = (attacker.atk || 10) * mult * bonus;
+    const def = Math.max(0, (defender.def || 0) - (evo.pierce || 0) - (opts.pierce || 0));
+    let dmg = Math.max(1, base - def) * rnd(0.92, 1.08);
+    const crit = !opts.noCrit && Math.random() < (attacker.crit || 0.05);
+    if (crit) dmg *= (attacker.critDmg || 1.5) + (evo.critDmg || 0);
+    if (!opts.noEvade && Math.random() < (defender.evade || 0)) return { dmg: 0, crit: false, evaded: true };
+    // 减伤层
+    let reduction = 0;
+    if (defender.shieldTurns > 0) reduction += defender.shield || 0.5;
+    if (defender.raceId === 'human' && defender.hp / defender.maxHp < 0.4) reduction += 0.25;
+    if (defender.tauntTurns > 0 && defender.raceId === 'human') reduction += 0.1;
+    dmg *= Math.max(0.15, 1 - reduction);
+    return { dmg: Math.max(1, Math.round(dmg)), crit, evaded: false };
+  }
+
+  _applyDamage(attacker, defender, res, mult = 1, opts = {}) {
+    if (res.evaded) {
+      this.say(`${defender.name} 侧身闪开了 ${attacker.name} 的攻击。`, '战报');
+      this.world?.floatText('闪避', defender.uid, '#93c5fd');
       return;
     }
+    defender.hp = Math.max(0, defender.hp - res.dmg);
+    const aliveBefore = defender.alive;
+    if (defender.hp <= 0) { defender.alive = false; }
+    this.world?.playAction(attacker.uid, defender.uid, opts.skill ? 'skill' : 'attack');
+    this.world?.floatText((res.crit ? '暴击 ' : '') + '-' + res.dmg, defender.uid, res.crit ? '#fbbf24' : '#f87171');
+    this.say(`${attacker.name} ${opts.skill ? '施放【' + opts.skill + '】' : '发动攻击'}，对 ${defender.name} 造成 ${res.dmg} 点${res.crit ? '暴击' : ''}伤害。`, '战报');
+    if (aliveBefore && !defender.alive) {
+      this.say(`${defender.name} 倒下了。`, '战报', this.party.includes(defender) ? 'warn' : 'good');
+      if (this.party.includes(attacker) && this.hero.evo.lifesteal > 0) {
+        const heal = Math.max(1, Math.round(attacker.maxHp * this.hero.evo.lifesteal));
+        attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
+        this.world?.floatText(`+${heal}`, attacker.uid, '#4ade80');
+      }
+    }
+  }
 
-    this.ui?.toast(`第 ${this.wave} 波守住！获得 ${gain} 星尘`);
-    this.sfx('reward');
+  // 玩家行动：attack / skill / potion / defend / flee
+  playerAction(type, skillId = null, targetUid = null) {
+    if (this.state !== 'battle' || !this.battle || this.battle.busy) return;
+    const cur = this.currentActor();
+    if (!cur || cur.side !== 'party') return;
+    const actor = cur.unit;
 
-    if (this.wave === 3 || this.wave === 7) {
-      this.state = 'branch';
-      this.pendingBranch = this.race.branches;
+    if (type === 'flee') {
+      if (!this.battle.canFlee) return this.toast('Boss 与精英战无法撤退');
+      if (Math.random() < 0.65) {
+        this.say(`${actor.name} 掩护队伍撤出了战斗。`, '战报');
+        this.battle.enemies.forEach(e => e.alive = false);
+        this._finishBattle(false, true);
+        return;
+      }
+      this.say('撤退失败，敌人围了上来！', '战报', 'warn');
+    } else if (type === 'defend') {
+      actor.shieldTurns = 1;
+      actor.shield = 0.5;
+      actor.mp = Math.min(actor.maxMp, actor.mp + 3);
+      this.say(`${actor.name} 举盾固守，本回合减伤 50% 并回复 3 法力。`, '战报');
+      this.world?.floatText('防御', actor.uid, '#93c5fd');
+    } else if (type === 'potion') {
+      if (this.potions <= 0) return this.toast('没有治疗药剂');
+      this.potions--;
+      const t = this.party.find(u => u.uid === (targetUid || actor.uid)) || actor;
+      const heal = Math.max(12, Math.round(t.maxHp * 0.4));
+      t.hp = Math.min(t.maxHp, t.hp + heal);
+      t.alive = t.hp > 0;
+      this.world?.floatText(`+${heal}`, t.uid, '#4ade80');
+      this.say(`${actor.name} 为 ${t.name} 使用治疗药剂，回复 ${heal} 生命。`, '战报', 'good');
+    } else if (type === 'skill') {
+      const sk = SKILLS[skillId];
+      if (!sk || !actor.skills.includes(skillId)) return this.toast('尚未掌握该技能');
+      if (actor.cooldowns[skillId] > 0) return this.toast('技能冷却中');
+      if (actor.mp < sk.mp) return this.toast('法力不足');
+      actor.mp -= sk.mp;
+      actor.cooldowns[skillId] = Math.max(1, sk.cd - this.hero.evo.cdr);
+      this._useSkill(actor, sk, targetUid);
     } else {
-      this._offerRelics();
+      const target = this.battle.enemies.find(e => e.uid === targetUid && e.hp > 0) || this.battle.enemies.find(e => e.hp > 0);
+      if (!target) return;
+      const res = this._calcDamage(actor, target, 1);
+      this._applyDamage(actor, target, res);
     }
-    this.ui?.sync();
+    this._afterPlayerAction();
   }
 
-  _offerRelics() {
-    const pool = [...RELICS].sort(() => Math.random() - 0.5);
-    this.relicChoices = pool.slice(0, 3);
-    this.state = 'reward';
-    this.ui?.sync();
-  }
-
-  _syncBuildingBars() {
-    for (const b of this.buildings) {
-      this.world.setHealthBar(b.mesh.userData.bar, b.hp / b.maxHp, 0x5cd6a0);
-    }
-  }
-
-  chooseBranch(branchId) {
-    if (this.state !== 'branch') return;
-    const branch = this.race.branches.find(b => b.id === branchId);
-    if (!branch) return;
-    this.branch = branch;
-    branch.apply(this);
-    this._syncBuildingBars();
-    this._showSelectionRange(true);
-    this.sfx('reward');
-    this.ui?.toast(`进化完成：${branch.name}`);
-    this._offerRelics();
-  }
-
-  chooseRelic(relicId) {
-    if (this.state !== 'reward') return;
-    const relic = this.relicChoices.find(r => r.id === relicId);
-    if (!relic) return;
-    relic.apply(this);
-    this._syncBuildingBars();
-    this.relics.push(relic);
-    this.sfx('reward');
-    this.wave++;
-    this.state = 'build';
-    this._showSelectionRange(true);
-    this.ui?.sync();
-  }
-
-  _finish(win) {
-    this.state = 'over';
-    this.win = win;
-    this.bestWave = Math.max(this.bestWave, this.wave);
-    localStorage.setItem('astral_bastion_best', String(this.bestWave));
-    this.sfx(win ? 'reward' : 'fail');
-    this.ui?.sync();
-  }
-
-  update(dt) {
-    this.time += dt;
-    if (this.state === 'battle' && !this.paused) {
-      this.spawnTimer -= dt;
-      if (this.spawnQueue.length && this.spawnTimer <= 0) {
-        this._spawnEnemy(this.spawnQueue.shift());
-        this.spawnTimer = Math.max(0.22, 0.62 - this.wave * 0.035);
+  _useSkill(actor, sk, targetUid) {
+    const aliveEnemies = this.battle.enemies.filter(e => e.hp > 0);
+    const target = aliveEnemies.find(e => e.uid === targetUid) || aliveEnemies[0];
+    const skMult = 1 + this.hero.evo.skillDmg;
+    const sayCast = (t) => this.say(`${actor.name} 施放【${sk.name}】`, '战报', 'skill');
+    switch (sk.kind) {
+      case 'shield':
+        actor.shieldTurns = 2; actor.shield = 0.5;
+        actor.hp = Math.min(actor.maxHp, actor.hp + Math.round(actor.maxHp * 0.1));
+        this.world?.floatText('圣盾', actor.uid, '#93c5fd');
+        sayCast(); this.say('圣盾展开：2 回合减伤 50%，并回复 10% 生命。', '战报', 'good');
+        break;
+      case 'steal':
+        if (target) {
+          const res = this._calcDamage(actor, target, 1.9 * skMult, { noEvade: true });
+          this._applyDamage(actor, target, res, 1, { skill: sk.name });
+          const gain = Math.round(8 + this.depth * 4);
+          this.addWealth(gain);
+          this.say(`顺手从 ${target.name} 身上掠得 ${gain} 财富。`, '战报', 'good');
+        }
+        break;
+      case 'pierce':
+        if (target) {
+          const res = this._calcDamage(actor, target, 1.7 * skMult, { pierce: 4 });
+          this._applyDamage(actor, target, res, 1, { skill: sk.name });
+        }
+        break;
+      case 'strike':
+      case 'poison':
+        if (target) {
+          const res = this._calcDamage(actor, target, (sk.kind === 'strike' ? 1.5 : 1.1) * skMult);
+          this._applyDamage(actor, target, res, 1, { skill: sk.name });
+          if (target.hp > 0 && sk.kind === 'poison') { target.poisonTurns = 3; this.say(`${target.name} 中毒了。`, '战报'); }
+        }
+        break;
+      case 'aoe':
+        sayCast();
+        for (const e of aliveEnemies) {
+          const res = this._calcDamage(actor, e, (sk.id === 'arrowRain' ? 0.85 : 0.7) * skMult, { noEvade: true });
+          this._applyDamage(actor, e, res, 1, { skill: sk.name });
+        }
+        break;
+      case 'heal': {
+        const t = this.party.filter(u => u.hp > 0).sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0] || actor;
+        const heal = Math.round(t.maxHp * 0.3 * skMult);
+        t.hp = Math.min(t.maxHp, t.hp + heal);
+        this.world?.floatText(`+${heal}`, t.uid, '#4ade80');
+        sayCast(); this.say(`${t.name} 回复 ${heal} 生命。`, '战报', 'good');
+        break;
       }
-      this._updateGuardians(dt);
-      this._updateBuildings(dt);
-      this._updateEnemies(dt);
-      if (this.state === 'battle' && !this.spawnQueue.length && !this.enemies.length) {
-        this._endWave();
-      }
+      case 'taunt':
+        actor.tauntTurns = 2; actor.shieldTurns = 2; actor.shield = 0.35;
+        for (const e of aliveEnemies) e.tauntedBy = actor.uid;
+        sayCast(); this.say('敌方接下来将优先攻击嘲讽者。', '战报');
+        break;
+      case 'rally':
+        for (const u of this.party) if (u.hp > 0) u.rallyTurns = 2;
+        sayCast(); this.say('全队伤害提升 20%，持续 2 回合。', '战报', 'good');
+        break;
     }
+    this.syncWorld();
+  }
 
-    if (this.coreMesh) {
-      this.coreMesh.userData.crystal.rotation.y += dt * 0.9;
-      this.coreMesh.userData.crystal.position.y = 1.5 + Math.sin(this.time * 2) * 0.12;
-      this.coreMesh.userData.ring.rotation.z += dt * 0.6;
+  _afterPlayerAction() {
+    if (this._checkBattleEnd()) return;
+    this.battle.idx++;
+    this.battle.busy = true;
+    this.sync();
+    this._timer = setTimeout(() => this._step(), 260);
+  }
+
+  _enemyTurn(enemy) {
+    if (this.state !== 'battle' || !this.battle || enemy.hp <= 0) { this._step(); return; }
+    const alive = this.party.filter(u => u.hp > 0);
+    if (!alive.length) { this._checkBattleEnd(); return; }
+    let target = alive.find(u => u.uid === enemy.tauntedBy) || pick(alive);
+    const mech = enemy.mechanic;
+
+    // Boss 蓄力 / 召唤机制
+    if (enemy.charging) {
+      enemy.charging = false;
+      const res = this._calcDamage(enemy, target, 1.85, { noEvade: true });
+      this._applyDamage(enemy, target, res, 1, { skill: '深渊重击' });
+      this.say(`${enemy.name} 释放蓄力已满的深渊重击！`, 'Boss', 'warn');
+    } else if (mech && (mech === 'summon' || mech === 'both') && Math.random() < 0.25 &&
+               this.battle.enemies.filter(e => e.hp > 0).length < 4) {
+      const add = generateEncounter(this.depth, 'normal')[0];
+      add.name = '织梦残影';
+      this.battle.enemies.push(add);
+      this.say(`${enemy.name} 撕裂虚空，召唤出 ${add.name}！`, 'Boss', 'warn');
+    } else if (mech && (mech === 'charge' || mech === 'both') && Math.random() < 0.3) {
+      enemy.charging = true;
+      this.say(`${enemy.name} 开始蓄力，下回合将发动毁灭一击！`, '警告', 'warn');
+      this.world?.floatText('蓄力中', enemy.uid, '#fbbf24');
+    } else if (enemy.poison && Math.random() < 0.3) {
+      const res = this._calcDamage(enemy, target, 0.8);
+      this._applyDamage(enemy, target, res);
+      if (target.hp > 0) { target.poisonTurns = 3; this.say(`${target.name} 中了毒。`, '战报'); }
+    } else {
+      const res = this._calcDamage(enemy, target, 1);
+      this._applyDamage(enemy, target, res);
     }
-
-    if (this.orbitKeys.has('q')) this.world.azimuth -= dt * 1.4;
-    if (this.orbitKeys.has('e')) this.world.azimuth += dt * 1.4;
-    this.world.updateCamera(dt);
-    this.world.update(dt);
-    this.world.render();
-
-    // 战斗中实时刷新 HUD 数值，并持续同步选中建筑的作用范围
-    this._hudTimer = (this._hudTimer || 0) + dt;
-    if (this._hudTimer >= 0.1) {
-      this._hudTimer = 0;
-      this.ui?.syncHud();
-      if (this.state === 'build' || this.state === 'battle') this._showSelectionRange();
-      else this.world.setRangeRing(null);
+    this.battle.idx++;
+    this.battle.busy = true;
+    this.syncWorld();
+    if (!this._checkBattleEnd()) {
+      this._timer = setTimeout(() => this._step(), 260);
     }
   }
+
+  _checkBattleEnd() {
+    if (this.state !== 'battle' || !this.battle) return true;
+    if (this.hero.hp <= 0) {
+      this._clearTimer();
+      this.state = 'gameover';
+      this.say('主角倒下了。深渊合拢了石门……但公会仍会记得这次下潜。', '终局', 'warn');
+      this.save(); this.sync();
+      return true;
+    }
+    if (this.battle.enemies.every(e => e.hp <= 0)) {
+      this._clearTimer();
+      const win = this.battle.tier;
+      this._finishBattle(true, false, win);
+      return true;
+    }
+    if (this.party.every(u => u.hp <= 0)) {
+      this._clearTimer();
+      this.state = 'gameover';
+      this.save(); this.sync();
+      return true;
+    }
+    return false;
+  }
+
+  _finishBattle(victory, fled, tier) {
+    const b = this.battle;
+    this.battle = null;
+    if (victory) {
+      const xp = b.enemies.reduce((s, e) => s + e.xp, 0);
+      const gold = b.enemies.reduce((s, e) => s + e.wealth, 0);
+      this.addWealth(gold);
+      this.say(`战斗胜利！获得 ${xp} 经验、${gold} 财富。`, '战报', 'good');
+      for (const u of this.party) if (u.hp > 0) this.gainXp(u, xp);
+      // 装备掉落
+      const dropChance = (tier === 'boss' ? 1 : tier === 'elite' ? 0.65 : 0.32) +
+        (RACES[this.hero.raceId].eventBonus.wealth || 0) * 0.3 + this.hero.evo.luck;
+      if (Math.random() < dropChance) {
+        const q = tier === 'boss' ? pick(['epic', 'legend']) : tier === 'elite' ? pick(['rare', 'epic']) : null;
+        const item = generateItem(this.depth, Math.random, q);
+        this.hero.inventory.push(item);
+        this.say(`战利品：【${item.name}】（${item.qualityName}）已收入背包。`, '战利品', 'good');
+      }
+      if (tier === 'boss') {
+        this.addReputation(20);
+        this.say('Boss 已被击溃！深处的封印松动，传送机关已启动。', '深度记录', 'title');
+      }
+      if (b.nodeIdx !== undefined && this.nodes[b.nodeIdx]) this.nodes[b.nodeIdx].done = true;
+    } else if (!fled) {
+      this.addReputation(-3);
+    }
+    this.state = 'dungeon';
+    this.afterNode();
+  }
+
+  // ---------- 经验与成长 ----------
+  gainXp(unit, amount) {
+    unit.xp += amount;
+    let leveled = 0;
+    while (unit.xp >= xpNeeded(unit.level)) {
+      unit.xp -= xpNeeded(unit.level);
+      unit.level++;
+      unit.freePoints += 3;
+      unit.skillPoints += (unit.level % 2 === 0 ? 1 : 0);
+      unit.mp = unit.maxMp;
+      unit.hp = Math.min(unit.maxHp, unit.hp + Math.round(unit.maxHp * 0.3));
+      leveled++;
+    }
+    if (leveled) {
+      recalcUnit(unit);
+      this.say(`${unit.name} 升到第 ${unit.level} 级！获得 ${leveled * 3} 点自由属性${unit.skillPoints ? '与技能点' : ''}。`, '成长', 'good');
+    }
+  }
+
+  allocateStat(stat, uid = this.hero.uid) {
+    const u = this.party.find(x => x.uid === uid) || this.roster.find(x => x.uid === uid);
+    if (!u || u.freePoints <= 0 || !STATS[stat]) return;
+    u.freePoints--;
+    u.stats[stat]++;
+    recalcUnit(u);
+    this.save(); this.sync();
+  }
+
+  learnSkill(skillId, uid = this.hero.uid) {
+    const u = this.party.find(x => x.uid === uid) || this.roster.find(x => x.uid === uid);
+    if (!u || u.skillPoints <= 0 || !SKILLS[skillId] || u.skills.includes(skillId)) return;
+    if (!COMMON_SKILL_IDS.includes(skillId)) return;
+    u.skillPoints--;
+    u.skills.push(skillId);
+    this.say(`${u.name} 学会了【${SKILLS[skillId].name}】。`, '成长', 'good');
+    this.save(); this.sync();
+  }
+
+  equipItem(uid, itemId) {
+    const u = this.party.find(x => x.uid === uid) || this.roster.find(x => x.uid === uid);
+    if (!u) return;
+    const idx = this.hero.inventory.findIndex(i => i.id === itemId);
+    if (idx < 0) return;
+    const item = this.hero.inventory[idx];
+    const old = u.equipment[item.slot];
+    u.equipment[item.slot] = item;
+    if (old) this.hero.inventory.push(old);
+    this.hero.inventory.splice(idx, 1);
+    recalcUnit(u);
+    this.say(`${u.name} 装备了【${item.name}】。`, '整备', 'good');
+    this.save(); this.sync();
+  }
+
+  sellItem(itemId) {
+    const idx = this.hero.inventory.findIndex(i => i.id === itemId);
+    if (idx < 0) return;
+    const [item] = this.hero.inventory.splice(idx, 1);
+    this.addWealth(item.value);
+    this.toast(`出售【${item.name}】，获得 ${item.value} 财富`);
+    this.save(); this.sync();
+  }
+
+  addWealth(n) {
+    const bonus = (RACES[this.hero.raceId].eventBonus.wealth || 0) + this.hero.evo.wealth;
+    this.wealth += Math.max(0, Math.round(n * (1 + bonus)));
+  }
+  addReputation(n) {
+    const mult = 1 + (n > 0 ? this.hero.evo.rep : 0);
+    this.reputation = Math.max(0, this.reputation + Math.round(n * mult));
+  }
+
+  // ---------- 随机事件 ----------
+  startEvent(nodeIdx) {
+    const pool = EVENTS.filter(e => e.minDepth <= this.depth);
+    const total = pool.reduce((s, e) => s + e.weight, 0);
+    let r = Math.random() * total, def = pool[0];
+    for (const e of pool) { r -= e.weight; if (r <= 0) { def = e; break; } }
+    const built = def.build ? def.build(this) : {};
+    const text = def.text(this);
+    this.event = { def, nodeIdx, text, speaker: def.speaker, ...built, resultText: null };
+    this.state = 'event';
+    this.say(`【${def.title}】${text}`, def.speaker || '旁白', 'event');
+    this.sync();
+  }
+
+  eventOptionAvailable(ch) {
+    if (!this.event) return false;
+    if (ch.raceOnly && this.hero.raceId !== ch.raceOnly) return false;
+    if (ch.cost && this.wealth < ch.cost) return false;
+    if (ch.requires === 'strong' && this.event.candidate) {
+      if (partyPower(this.party) < this.event.candidate.targetPower) return false;
+    }
+    return true;
+  }
+
+  chooseEventOption(index) {
+    if (this.state !== 'event' || !this.event) return;
+    const ev = this.event;
+    const ch = ev.def.choices[index];
+    if (!ch || !this.eventOptionAvailable(ch)) return;
+    if (ch.cost) this.wealth -= ch.cost;
+    const d = this.depth;
+    let result = '';
+    let kind = 'good';
+
+    switch (ch.outcome) {
+      case 'recruit':
+        result = this._tryRecruit(ev.candidate, 0, 0);
+        if (result.startsWith('招募失败')) kind = 'warn';
+        break;
+      case 'recruitTrade':
+        result = this._tryRecruit(ev.candidate, 0.16, 0);
+        if (result.startsWith('招募失败')) kind = 'warn';
+        break;
+      case 'spar': {
+        const strong = partyPower(this.party) >= ev.candidate.targetPower;
+        if (strong) {
+          this.addReputation(6);
+          result = this._tryRecruit(ev.candidate, 0.22, 0);
+        } else { result = '切磋中你略逊一筹，对方笑着收剑离去。声誉 -2。'; this.addReputation(-2); kind = 'warn'; }
+        break;
+      }
+      case 'rescueRecruit':
+        this.addReputation(8);
+        result = `石柱被挪开，被困者得救了。${this._tryRecruit(ev.candidate, ch.key === 'dig' ? 0.12 : 0.06, 0)}`;
+        break;
+      case 'rescueRecruitBeast':
+        this.addReputation(4);
+        result = `你以兽族的方式震慑全场，${ev.candidate.name} 反倒敬重起你的力量。${this._tryRecruit(ev.candidate, 0.22, 0)}`;
+        break;
+      case 'rescueRecruitElf':
+        this.addReputation(6);
+        this.addXpAll(20 + d * 8);
+        result = `林间低语抚平了对方的伤痛。${this._tryRecruit(ev.candidate, 0.18, 0)}`;
+        break;
+      case 'rescueSupply':
+        this.wealth -= 15; this.addReputation(6);
+        result = '你留下干粮与药剂，对方在火光里朝你低头致意。声誉 +6。';
+        break;
+      case 'ignore':
+        this.addReputation(-8);
+        result = '敲击声在身后渐渐微弱。声誉 -8。'; kind = 'warn';
+        break;
+      case 'loot':
+        this.addWealth(25 + d * 8); this.addReputation(-6);
+        result = `你取走了地图与钱袋（+${25 + d * 8} 财富），但声誉 -6。`;
+        break;
+      case 'search':
+        this.addWealth(20 + d * 7);
+        if (Math.random() < 0.28) {
+          result = `搜得 ${20 + d * 7} 财富，却惊动了埋伏的敌人！`;
+          this.event = null; this.state = 'dungeon';
+          this.startBattle('normal', ev.nodeIdx);
+          return;
+        }
+        result = `翻出 ${20 + d * 7} 财富与一小袋干粮。`;
+        break;
+      case 'read':
+        this.addXpAll(22 + d * 10);
+        result = `日志里记着深层怪物的习性，队伍获得 ${22 + d * 10} 经验。`;
+        break;
+      case 'rest':
+        this.healParty(0.25);
+        result = '火光短暂地暖了暖手脚，全队回复 25% 生命与法力。';
+        break;
+      case 'altarGold':
+        if (Math.random() < 0.5) { this.hero.stats[pick(['str','agi','vit','cha'])]++; recalcUnit(this.hero); result = '晶体融入掌心，一项永久属性提升了。'; }
+        else { this.hero.skillPoints++; result = '铭文流入脑海，获得 1 点技能点。'; }
+        break;
+      case 'altarBlood':
+        this.hero.hp = Math.max(1, Math.round(this.hero.hp * 0.85));
+        this.addXpAll(45 + d * 18);
+        result = `鲜血沿着刻痕渗下，队伍获得 ${45 + d * 18} 经验。`;
+        break;
+      case 'altarSteal':
+        this.addWealth(65 + d * 12);
+        result = `你利落地抠走晶体，换得 ${65 + d * 12} 财富；祭坛发出低沉的嗡鸣……`;
+        if (Math.random() < 0.4) { this.event = null; this.state = 'dungeon'; this.startBattle('elite', ev.nodeIdx); return; }
+        break;
+      case 'springHeal':
+        this.healParty(0.4); result = '泉水清冽，全队回复 40% 生命与法力。'; break;
+      case 'springElf':
+        this.healParty(1); this.addReputation(5);
+        result = '泉灵从水底升起，为全队拂去伤痛（生命法力回满，声誉 +5）。'; break;
+      case 'springWish':
+        this.addWealth(30 + d * 6); this.hero.freePoints++;
+        result = '硬币沉入泉底，回响带来 1 点自由属性点与些许财富。'; break;
+      case 'caravanLoot':
+        this.addWealth(35 + d * 10);
+        this.hero.inventory.push(generateItem(d, Math.random));
+        result = `清点出 ${35 + d * 10} 财富与一件装备。`;
+        break;
+      case 'caravanEscort':
+        this.addReputation(10); this.addXpAll(25 + d * 8);
+        result = '你把幸存者护到上层通道，声誉 +10。';
+        break;
+      case 'caravanHuman':
+        this.addReputation(12); this.addWealth(45 + d * 8);
+        result = '凭人族商契，商会按规矩给了酬谢（声誉 +12，财富增加）。';
+        break;
+      case 'trapDash': {
+        const agi = unitStats(this.hero).agi;
+        if (Math.random() < Math.min(0.9, 0.35 + agi * 0.035)) result = '你贴着弩孔掠过，毫发无伤。';
+        else { this.hero.hp = Math.max(1, this.hero.hp - Math.round(this.hero.maxHp * 0.18)); result = '一枝冷箭擦过肩头，损失 18% 生命。'; kind = 'warn'; }
+        break;
+      }
+      case 'trapGoblin':
+        this.addWealth(40 + d * 8); result = `哥布林熟练拆下机关零件，顺手换得 ${40 + d * 8} 财富。`; break;
+      case 'trapTank':
+        this.hero.hp = Math.max(1, this.hero.hp - Math.round(this.hero.maxHp * 0.08));
+        result = '护具吃下了大半箭雨，仅受轻伤。'; break;
+      case 'merchantBuy':
+        this.hero.inventory.push(generateItem(d + 1, Math.random, 'uncommon'));
+        result = '斗篷下递出一件泛着微光的装备。'; break;
+      case 'merchantPotion':
+        this.potions += 2; result = '购得 2 瓶治疗药剂。'; break;
+      case 'merchantHaggle':
+        this.wealth += 22;
+        this.hero.inventory.push(generateItem(d + 1, Math.random, 'rare'));
+        result = '一番讨价还价后，你半价拿下稀有装备还找回零头。'; break;
+      case 'mageFree':
+        this.hero.skillPoints += 2; this.addXpAll(30 + d * 10);
+        result = '老人落地，留下两枚技能符文与一段关于深层的口诀。'; break;
+      case 'mageBeast':
+        this.hero.stats.str += 2; this.hero.skillPoints += 1; recalcUnit(this.hero);
+        result = '锁链应声崩断，术士以秘法淬炼了你的筋骨（力量 +2，技能点 +1）。'; break;
+      case 'mageDeal':
+        this.hero.skillPoints += 2; result = '以药剂换得两记失传法术（技能点 +2）。'; break;
+      case 'memoryRead':
+        this.addXpAll(28 + d * 10); this.hero.freePoints += 1;
+        result = '无数前人的人生在脑中闪过，获得经验与 1 点自由属性点。'; break;
+      case 'memoryCarve':
+        this.addReputation(8); result = '凿子落石，你的名字排在了最新一行。声誉 +8。'; break;
+      case 'forkLeft':
+        this.addWealth(18 + d * 5); this.healParty(0.15);
+        result = '左路有一处废弃火堆，你补充了物资并稍作休整。'; break;
+      case 'forkRight':
+        result = '你踏入黑暗，前方传来鳞片摩擦石壁的声音……';
+        this.event = null; this.state = 'dungeon';
+        this.startBattle('elite', ev.nodeIdx);
+        return;
+      case 'forkElf':
+        this.addWealth(35 + d * 8); this.addReputation(4);
+        result = '你循着足迹找到前人遗落的包裹，避开了伏击。'; break;
+      default:
+        result = '你沉默地转身，继续前行。';
+    }
+    this.say(result, ev.def.title, kind);
+    if (this.nodes[ev.nodeIdx]) this.nodes[ev.nodeIdx].done = true;
+    this.event = null;
+    this.state = 'dungeon';
+    this.afterNode();
+  }
+
+  // 招募判定核心：实力门槛 + 魅力/财富/声誉/种族 + 公会规模
+  _tryRecruit(candidate, bonus, cost) {
+    if (!candidate) return '对方没有加入的意向。';
+    const chance = recruitChance(this, candidate, bonus);
+    const cap = GUILD.recruitCap(this.guildLevel);
+    const partyCap = GUILD.partyCap(this.guildLevel);
+    const roll = Math.random();
+    this.say(`招募判定：成功率 ${Math.round(chance * 100)}%（魅力 ${unitStats(this.hero).cha} · 财富 ${this.wealth} · 声誉 ${this.reputation} · 队伍实力 ${partyPower(this.party)} / 要求 ${candidate.targetPower}）`, '判定', 'info');
+    if (roll >= chance) {
+      this.addReputation(-2);
+      return `招募失败，${candidate.name} 婉拒了邀请（声誉 -2）。`;
+    }
+    if (this.roster.length >= cap) {
+      return `招募成功，但公会名册已满（${cap} 人），${candidate.name} 只能握手道别。`;
+    }
+    candidate.hp = candidate.maxHp; candidate.mp = candidate.maxMp;
+    this.roster.push(candidate);
+    if (this.party.length - 1 < partyCap) this.party.push(candidate);
+    this.addReputation(4);
+    return `招募成功！${candidate.name} 加入${this.party.includes(candidate) ? '下潜队伍' : '公会名册（可在地面编队）'}。`;
+  }
+
+  addXpAll(n) { for (const u of this.party) this.gainXp(u, n); }
+  healParty(ratio) {
+    const mult = 1 + (RACES[this.hero.raceId].eventBonus.heal || 0);
+    for (const u of this.party) {
+      u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * ratio * mult));
+      u.mp = Math.min(u.maxMp, u.mp + Math.round(u.maxMp * ratio * mult));
+    }
+    this.syncWorld();
+  }
+
+  _clearTimer() { if (this._timer) { clearTimeout(this._timer); this._timer = null; } }
 }
