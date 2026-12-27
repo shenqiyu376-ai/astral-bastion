@@ -10,15 +10,21 @@ export class World {
     this.scene.background = new THREE.Color(0x060a16);
     this.scene.fog = new THREE.FogExp2(0x060a16, 0.012);
 
+    this.isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+      (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 300);
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.isMobile, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.5 : 2));
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
     this.azimuth = Math.PI / 4;
     this.radius = 26;
     this.elevation = 0.92;
+    this.userZoomed = false;
+    this.minRadius = 15;
+    this.maxRadius = 38;
     this.target = new THREE.Vector3(0, 0, 0);
     this.resize();
 
@@ -40,7 +46,7 @@ export class World {
     const dir = new THREE.DirectionalLight(0xfff2dc, 1.55);
     dir.position.set(14, 24, 10);
     dir.castShadow = true;
-    dir.shadow.mapSize.set(2048, 2048);
+    dir.shadow.mapSize.set(this.isMobile ? 1024 : 2048, this.isMobile ? 1024 : 2048);
     dir.shadow.camera.left = -18;
     dir.shadow.camera.right = 18;
     dir.shadow.camera.top = 18;
@@ -53,7 +59,7 @@ export class World {
   }
 
   _setupStars() {
-    const n = 900;
+    const n = this.isMobile ? 420 : 900;
     const pos = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
       const r = 55 + Math.random() * 85;
@@ -487,5 +493,17 @@ export class World {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+
+    // 根据屏幕宽高比自动调整相机距离，保证竖屏手机也能完整看到棋盘
+    const tanV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const tanH = tanV * this.camera.aspect;
+    const rByWidth = 15.5 / (2 * tanH);
+    const rByHeight = 13.5 / (2 * tanV);
+    const fit = Math.max(rByWidth, rByHeight);
+    this.minRadius = Math.max(14, fit * 0.58);
+    this.maxRadius = Math.max(38, fit * 1.35);
+    const ideal = Math.min(this.maxRadius, Math.max(24, fit * 1.02));
+    if (!this.userZoomed) this.radius = ideal;
+    else this.radius = Math.max(this.minRadius, Math.min(this.maxRadius, this.radius));
   }
 }

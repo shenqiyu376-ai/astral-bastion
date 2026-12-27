@@ -22,23 +22,83 @@ export class UI {
       pauseBtn: document.getElementById('pause-btn'),
       menuBtn: document.getElementById('menu-btn'),
       helpBtn: document.getElementById('help-btn'),
+      viewControls: document.getElementById('view-controls'),
       canvas: document.getElementById('game-canvas')
     };
     this.toastTimer = null;
     this.showHelp = false;
+    this.isTouch = this.game.world.isMobile || 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     this.bind();
     this.sync();
   }
 
   bind() {
     const g = this.game;
-    this.el.canvas.addEventListener('pointermove', (e) => g.onPointerMove(e.clientX, e.clientY));
-    this.el.canvas.addEventListener('click', (e) => g.onPointerClick(e.clientX, e.clientY));
-    this.el.canvas.addEventListener('contextmenu', (e) => {
+    const canvas = this.el.canvas;
+    const active = new Map();
+    let drag = null;
+    let pinch = null;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button === 2) return;
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      active.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (active.size === 1) {
+        drag = { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, time: performance.now(), moved: false };
+      } else if (active.size === 2) {
+        drag = null;
+        const [a, b] = [...active.values()];
+        pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
+      }
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!active.has(e.pointerId)) {
+        if (e.pointerType === 'mouse') g.onPointerMove(e.clientX, e.clientY);
+        return;
+      }
+      const prev = active.get(e.pointerId);
+      active.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (active.size === 1 && drag) {
+        const dx = e.clientX - prev.x;
+        const dy = e.clientY - prev.y;
+        if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 10) drag.moved = true;
+        if (drag.moved) {
+          g.orbitBy(-dx * 0.006, dy * 0.003);
+          g.world.setHover(null);
+          g.world.setRangeRing(null);
+        } else if (e.pointerType === 'mouse') {
+          g.onPointerMove(e.clientX, e.clientY);
+        }
+      } else if (active.size === 2 && pinch) {
+        const [a, b] = [...active.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        const cx = (a.x + b.x) / 2;
+        const cy = (a.y + b.y) / 2;
+        g.zoomBy((pinch.dist - dist) * 0.05);
+        g.orbitBy(-(cx - pinch.cx) * 0.005, (cy - pinch.cy) * 0.002);
+        pinch = { dist, cx, cy };
+      }
+    });
+
+    const endPointer = (e, cancelled = false) => {
+      if (!active.has(e.pointerId)) return;
+      const wasTap = !cancelled && active.size === 1 && drag && !drag.moved && (performance.now() - drag.time < 650);
+      active.delete(e.pointerId);
+      if (active.size < 2) pinch = null;
+      if (active.size === 0) {
+        if (wasTap) g.onPointerClick(e.clientX, e.clientY);
+        drag = null;
+      }
+    };
+    canvas.addEventListener('pointerup', (e) => endPointer(e));
+    canvas.addEventListener('pointercancel', (e) => endPointer(e, true));
+    canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       g.selectedTool = null;
       this.sync();
     });
+
     this.el.waveBtn.addEventListener('click', () => g.startWave());
     this.el.muteBtn.addEventListener('click', () => { g.muted = !g.muted; this.sync(); });
     this.el.pauseBtn.addEventListener('click', () => {
@@ -48,6 +108,18 @@ export class UI {
       if (confirm('返回主菜单将放弃当前进度，确定吗？')) g.backToMenu();
     });
     this.el.helpBtn.addEventListener('click', () => { this.showHelp = !this.showHelp; this.sync(); });
+
+    this.el.viewControls?.querySelectorAll('[data-view]').forEach(btn => {
+      const act = btn.dataset.view;
+      const run = () => {
+        if (act === 'left') g.orbitBy(-0.28);
+        else if (act === 'right') g.orbitBy(0.28);
+        else if (act === 'in') g.zoomBy(-2.4);
+        else if (act === 'out') g.zoomBy(2.4);
+        else if (act === 'cancel') { g.selectedTool = null; g.selectedBuilding = null; this.sync(); }
+      };
+      btn.addEventListener('click', run);
+    });
   }
 
   toast(msg) {
@@ -62,6 +134,7 @@ export class UI {
     const inGame = g.state !== 'menu';
     this.el.hud.classList.toggle('hidden', !inGame);
     this.el.buildBar.classList.toggle('hidden', !inGame);
+    this.el.viewControls?.classList.toggle('hidden', !inGame);
     this.el.waveBtn.classList.toggle('hidden', g.state !== 'build');
 
     if (inGame) {
@@ -73,7 +146,7 @@ export class UI {
       this.el.kills.textContent = g.kills;
       this.el.race.innerHTML = `${g.race.icon} ${g.race.name}${g.branch ? ` · ${g.branch.icon}${g.branch.name}` : ''}`;
       this.el.race.style.color = g.race.accent;
-      this.el.waveBtn.textContent = `▶ 开始第 ${g.wave} 波${g.wave % 5 === 0 ? '（BOSS）' : ''}  [空格]`;
+      this.el.waveBtn.textContent = `▶ 开始第 ${g.wave} 波${g.wave % 5 === 0 ? '（BOSS）' : ''}${this.isTouch ? '' : '  [空格]'}`;
       this.el.muteBtn.textContent = g.muted ? '🔇' : '🔊';
       this.el.pauseBtn.textContent = g.paused ? '▶' : '⏸';
       this.el.relicList.innerHTML = g.relics.map(r => `<span class="relic-chip" title="${r.name}：${r.desc}">${r.icon}</span>`).join('');
@@ -122,8 +195,8 @@ export class UI {
       ${def.aura ? `<div class="sel-line">周围伤害增幅 <b>+${Math.round(def.aura * (1 + (b.level - 1) * 0.4) * 100)}%</b></div>` : ''}
       <div class="sel-desc">${def.desc}</div>
       <div class="sel-actions">
-        <button id="btn-upgrade" ${b.level >= 3 || g.stardust < upCost ? 'disabled' : ''}>${b.level >= 3 ? '已满级' : `升级 ✦${upCost} [U]`}</button>
-        <button id="btn-sell" class="danger">拆除 [Del]</button>
+        <button id="btn-upgrade" ${b.level >= 3 || g.stardust < upCost ? 'disabled' : ''}>${b.level >= 3 ? '已满级' : `升级 ✦${upCost}${this.isTouch ? '' : ' [U]'}`}</button>
+        <button id="btn-sell" class="danger">拆除${this.isTouch ? '' : ' [Del]'}</button>
       </div>`;
     document.getElementById('btn-upgrade')?.addEventListener('click', () => g.upgradeSelected());
     document.getElementById('btn-sell')?.addEventListener('click', () => g.sellSelected());
@@ -154,7 +227,9 @@ export class UI {
                 <button class="pick-race">选择 ${r.name}</button>
               </div>`).join('')}
           </div>
-          <div class="tips">操作：左键点击格子建造 / 选中 · 数字键 1-5 选建筑 · 空格开始波次 · Q/E 旋转视角 · 滚轮缩放 · U 升级 · Del 拆除 · P 暂停 · 右键取消</div>
+          <div class="tips">${this.isTouch
+            ? '操作：点底部建筑，再点格子放置 · 单指拖动旋转视角 · 双指捏合缩放 · 点击已有建筑可升级/拆除 · 点「开始波次」开战'
+            : '操作：左键点击格子建造 / 选中 · 数字键 1-5 选建筑 · 空格开始波次 · Q/E 或左键拖动旋转视角 · 滚轮缩放 · U 升级 · Del 拆除 · P 暂停 · 右键取消'}</div>
         </div>`;
       m.querySelectorAll('[data-race]').forEach(card => {
         card.querySelector('.pick-race').addEventListener('click', () => g.start(card.dataset.race));
@@ -238,8 +313,8 @@ export class UI {
           <h2>${g.paused ? '已暂停' : '玩法与操作'}</h2>
           <div class="help-text">
             <p><b>循环：</b>建造阶段布防 → 开始波次 → 击退敌人获得星尘 → 三选一强化 → 下一波。第 3、7 波解锁种族进化分支，第 5、10 波出现 Boss。</p>
-            <p><b>建造：</b>点击底部建筑或按 1-5，再点击地块放置；点击已有建筑可查看、升级（U）或拆除（Del）。战斗中也能临时补建。</p>
-            <p><b>视角：</b>Q / E 旋转，滚轮缩放；空格开始波次，P 暂停，Esc 取消选择，右键取消建造。</p>
+            <p><b>建造：</b>${this.isTouch ? '点击底部建筑，再点地块放置；点击已有建筑可查看、升级或拆除。' : '点击底部建筑或按 1-5，再点击地块放置；点击已有建筑可查看、升级（U）或拆除（Del）。'}战斗中也能临时补建。</p>
+            <p><b>视角：</b>${this.isTouch ? '单指拖动旋转视角，双指捏合缩放，也可用右侧视角按钮；点 ✕ 取消选择。' : 'Q / E 或左键拖动旋转，滚轮缩放；空格开始波次，P 暂停，Esc 取消选择，右键取消建造。'}</p>
           </div>
           <div class="modal-actions">
             <button class="primary" id="btn-close-overlay">${g.paused ? '继续游戏' : '知道了'}</button>

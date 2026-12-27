@@ -61,8 +61,18 @@ export class Game {
     window.addEventListener('keyup', (e) => this.orbitKeys.delete(e.key.toLowerCase()));
     this.world.canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.world.radius = Math.max(15, Math.min(38, this.world.radius + Math.sign(e.deltaY) * 1.8));
+      this.zoomBy(Math.sign(e.deltaY) * 1.8);
     }, { passive: false });
+  }
+
+  orbitBy(dAzimuth, dElevation = 0) {
+    this.world.azimuth += dAzimuth;
+    this.world.elevation = Math.max(0.42, Math.min(1.32, this.world.elevation + dElevation));
+  }
+
+  zoomBy(delta) {
+    this.world.radius = Math.max(this.world.minRadius, Math.min(this.world.maxRadius, this.world.radius + delta));
+    this.world.userZoomed = true;
   }
 
   sfx(type) {
