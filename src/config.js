@@ -465,7 +465,7 @@ export const EVENTS = [
     ]
   },
   {
-    id: 'squadAmbush', icon: '🔥', title: '被围攻的小队', minDepth: 2, weight: 14,
+    id: 'squadAmbush', icon: '⚔️', title: '被围攻的小队', minDepth: 2, weight: 14,
     squadEvent: true, special: true,
     text: (g, ctx) => `甬道尽头杀声骤起。${ctx?.squad?.name || '一支小队'}被三头深渊兽逼进死角，领队一侧已经见血，长柄武器抵着石壁勉强招架。\n他们看见了你们，却没来得及喊话。`,
     speaker: '混战中的领队',
