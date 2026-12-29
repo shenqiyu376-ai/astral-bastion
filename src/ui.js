@@ -1,7 +1,7 @@
 // 深渊行会 · 双端 UI 与文字叙述界面
 import {
   RACES, STATS, SKILLS, COMMON_SKILL_IDS, SLOTS, QUALITIES, GUILD, EVOLUTIONS,
-  xpNeeded, unitStats, partyPower, recruitChance
+  BOND_LABELS, xpNeeded, unitStats, partyPower
 } from './config.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
@@ -83,6 +83,7 @@ export class UI {
       case 'dungeon': this.el.panel.innerHTML = this.renderDungeon(); break;
       case 'battle': this.el.panel.innerHTML = this.renderBattle(); break;
       case 'event': this.el.panel.innerHTML = this.renderEvent(); break;
+      case 'eventResult': this.el.panel.innerHTML = this.renderEventResult(); break;
       case 'evolution': this.el.panel.innerHTML = this.renderEvolution(); break;
       case 'gameover': this.el.panel.innerHTML = this.renderGameOver(); break;
     }
@@ -111,7 +112,7 @@ export class UI {
   renderSurface() {
     const g = this.game;
     const tab = g.tab || 'guild';
-    const tabs = [['guild','🏛️ 公会'], ['party','👥 编队'], ['gear','🎒 整备'], ['portal','🌀 传送门']];
+    const tabs = [['guild','🏛️ 公会'], ['world','🌐 世界公会'], ['party','👥 编队'], ['gear','🎒 整备'], ['portal','🌀 传送门']];
     let body = '';
     if (tab === 'guild') {
       body = g.guildLevel === 0 ? `
@@ -129,6 +130,23 @@ export class UI {
           扩建至 Lv.${g.guildLevel + 1}（${GUILD.upgradeCost(g.guildLevel)} 财富 · ${GUILD.upgradeRep(g.guildLevel)} 声誉）
         </button>
         <p class="panel-sub" style="margin-top:8px">每升一级：可招募 +2 人、下潜同行 +1 人。招募上限与同行人数理论上无上限。</p>`;
+    } else if (tab === 'world') {
+      const guilds = g.worldGuilds || [];
+      const acqs = Object.values(g.acquaintances || {});
+      const relText = (r) => r >= 2 ? '友善' : r >= 1 ? '亲近' : r <= -2 ? '敌对' : r <= -1 ? '冷淡' : '中立';
+      body = `<p class="panel-sub">地牢上下共有数家公会彼此竞争，势力、地盘与关系会随你的下潜不断变化（世界轮次 W${g.worldTurn || 0}）。详细的公会经营后续开放。</p>
+        <div class="grid2">${guilds.map(w => `<div class="item-row" style="align-items:flex-start;flex-direction:column;gap:3px;border-left:3px solid ${w.css}">
+          <div><b>${w.icon} ${esc(w.name)}</b> <span class="tag ${w.relation >= 1 ? 'good' : w.relation <= -1 ? 'warn' : ''}">${relText(w.relation || 0)}</span>
+            ${w.status !== 'active' ? '<span class="tag warn">已被吞并</span>' : ''}</div>
+          <small style="color:var(--muted)">${esc(w.motto)} · 实力 ${w.power} · 财富 ${w.wealth} · 声誉 ${w.reputation} · 活跃 ${w.depthRange[0]}~${w.depthRange[1]} 层</small>
+        </div>`).join('')}</div>
+        <div class="panel-title" style="font-size:13px;margin-top:10px">旧识与名片（${acqs.length}）</div>
+        ${acqs.length ? `<div class="grid2">${acqs.map(a => `<div class="item-row" style="align-items:flex-start;flex-direction:column;gap:3px">
+          <div><b>${RACES[a.raceId].icon} ${esc(a.name)}</b> <span class="tag">${a.guildId ? esc(a.guildName) : '无公会 · 独立组队'}</span></div>
+          <small style="color:var(--muted)">${esc(a.leaderName)} · 羁绊 ${a.bond || 0} · ${Object.keys(a.flags || {}).filter(k => BOND_LABELS[k]).map(k => BOND_LABELS[k]).join(' / ') || '初识'}${a.note ? ' · ' + esc(a.note) : ''}</small>
+        </div>`).join('')}</div>` : '<p class="panel-sub">尚未结识任何小队。地牢里偶遇或救援她们，日后再遇便会有新的对话。</p>'}
+        <div class="panel-title" style="font-size:13px;margin-top:10px">世界纪事</div>
+        ${(g.worldLog || []).slice(0, 6).map(t => `<div class="item-row" style="font-size:11.5px">${esc(t)}</div>`).join('') || '<p class="panel-sub">风平浪静。</p>'}`;
     } else if (tab === 'party') {
       body = `<p class="panel-sub">当前下潜队伍 ${g.party.length}/${GUILD.partyCap(g.guildLevel) + 1} 人（含主角）；公会名册 ${g.roster.length}/${GUILD.recruitCap(g.guildLevel)} 人。</p>
         <div class="party-strip">${g.party.map(u => this.unitChip(u, true)).join('')}</div>
@@ -240,27 +258,38 @@ export class UI {
     `;
   }
 
-  // ---------- 随机事件 ----------
+  // ---------- 随机事件：选择前只呈现行动与代价，不透露结果 ----------
   renderEvent() {
     const g = this.game, ev = g.event;
     if (!ev) return '';
-    const power = partyPower(g.party);
-    const strong = ev.candidate ? power >= ev.candidate.targetPower : false;
-    return `<div class="panel-title">${ev.def.icon} ${ev.def.title}</div>
+    const squad = ev.squad;
+    const flags = squad?.flags || {};
+    const bondTags = Object.keys(flags).filter(k => BOND_LABELS[k] && flags[k]).map(k => `<span class="tag">${BOND_LABELS[k]}</span>`).join('');
+    const choices = ev.choices || ev.def.choices;
+    return `<div class="panel-title">${ev.def.icon} ${ev.def.title}${ev.isReunion ? ' <span class="tag gold">旧识</span>' : ''}</div>
       <div class="dialog-box"><span class="spk">${esc(ev.speaker || '旁白')}</span>${esc(ev.text)}</div>
       ${ev.intro ? `<div class="row" style="margin-bottom:8px"><span class="tag gold">${esc(ev.intro)}</span>
-        <span class="tag ${strong ? 'good' : 'warn'}">队伍实力 ${power} / 对方 ${ev.candidate.targetPower}${strong ? '（实力达标）' : ''}</span>
-        <span class="tag">招募成功率 ${Math.round(recruitChance(g, ev.candidate, 0) * 100)}%</span></div>` : ''}
-      <div class="choice-list">${ev.def.choices.map((ch, i) => {
+        ${squad ? `<span class="tag ${squad.guildId ? 'good' : ''}">${squad.guildId ? '已有公会' : '无公会 · 独立组队'}</span>` : ''}
+        ${bondTags}</div>` : ''}
+      <p class="panel-sub" style="margin-bottom:6px">选择前无法预知结果，后果会在此后逐步显现。</p>
+      <div class="choice-list">${choices.map((ch, i) => {
         const ok = g.eventOptionAvailable(ch);
         const hints = [];
-        if (ch.cost) hints.push(`花费 ${ch.cost} 财富`);
-        if (ch.requires === 'strong') hints.push(`需实力 ≥ ${ev.candidate?.targetPower}`);
+        if (ch.cost) hints.push(`代价：${ch.cost} 财富`);
+        if (ch.requires === 'strong') hints.push('需队伍实力达标');
         if (ch.raceOnly) hints.push(`${RACES[ch.raceOnly].name}专属`);
-        if (ch.outcome?.startsWith('recruit') || ch.outcome?.startsWith('rescueRecruit')) hints.push(`招募成功率 ${Math.round(recruitChance(g, ev.candidate, ch.key === 'trade' ? 0.16 : 0) * 100)}%`);
         return `<button class="btn choice" data-act="event-choice" data-index="${i}" ${ok ? '' : 'disabled'}>
           <span>${esc(ch.label)}</span><small>${esc(ch.desc)}${hints.length ? ' · ' + hints.join(' · ') : ''}</small></button>`;
       }).join('')}</div>`;
+  }
+
+  // ---------- 事件结果揭晓 ----------
+  renderEventResult() {
+    const r = this.game.eventResult;
+    if (!r) return '';
+    return `<div class="panel-title">${esc(r.title)} · 结果</div>
+      <div class="dialog-box" style="border-left-color:${r.kind === 'warn' ? 'var(--danger)' : r.kind === 'info' ? 'var(--muted)' : 'var(--accent)'}">${esc(r.text)}</div>
+      <div class="row"><button class="btn primary" data-act="event-continue">继续探索 →</button></div>`;
   }
 
   // ---------- 进化 ----------
@@ -311,8 +340,8 @@ export class UI {
         <p class="panel-sub">逐层深入地牢，战斗、事件与进化交替推进；死亡不会抹掉公会与名册。</p>
         <p class="panel-sub"><b>成长：</b>打怪获得经验，等级无上限，每级 3 点自由属性；每 2 级得 1 技能点；每 3 层触发一次无限叠层进化。</p>
         <p class="panel-sub"><b>装备：</b>武器/护甲/饰品三槽，5 种品质，词条随层数变强；地面「整备」里分配属性、学技能与换装备。</p>
-        <p class="panel-sub"><b>招募：</b>偶遇小队、救援小队/个人时，成功率由魅力、财富、声誉、队伍实力、种族特性与已有同伴数共同决定；实力够强才解锁「以势服人」选项。</p>
-        <p class="panel-sub"><b>公会：</b>地面创立并扩建公会，同时提高「可招募总人数」与「下潜同行人数」，未建公会时最多带 3 名同伴。</p>
+        <p class="panel-sub"><b>招募：</b>偶遇小队、救援或并肩退敌时，能否说服对方加入由魅力、财富、声誉、队伍实力、种族特性、既往羁绊与已有同伴数共同决定；选择前不显示成功率，拒绝也不扣声誉。若对方已有公会，会递上名片，日后重逢可借名片展开新的交涉。</p>
+        <p class="panel-sub"><b>世界：</b>开局便有五家公会彼此竞争，其势力与关系会随探索演化；地面「世界公会」可查看势力、旧识档案与世界纪事。你也可创立并扩建自己的公会，提高「可招募总人数」与「下潜同行人数」。</p>
         <p class="panel-sub"><b>操作：</b>点击节点推进；战斗中先点敌人选目标，再点普攻/技能/药剂/防御；电脑支持拖动旋转与滚轮缩放，手机支持单指拖动旋转、双指捏合缩放。</p>
         <div class="row" style="margin-top:10px"><button class="btn primary" data-act="close-modal">知道了</button></div></div>`;
       return;
@@ -347,6 +376,7 @@ export class UI {
       case 'battle-act': g.playerAction(d.type, null, g.battle?.targetUid); break;
       case 'battle-skill': g.playerAction('skill', d.skill, g.battle?.targetUid); this.showSkills = false; break;
       case 'event-choice': g.chooseEventOption(Number(d.index)); break;
+      case 'event-continue': g.continueEventResult(); break;
       case 'evo': g.chooseEvolution(d.id); break;
       case 'revive': g.hero.hp = Math.round(g.hero.maxHp * 0.5); g.hero.alive = true; g.enterSurface(); break;
       case 'new-run': localStorage.removeItem('abyss_guild_save_v1'); g.state = 'menu'; g.hero = null; g.sync(); break;

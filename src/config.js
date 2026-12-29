@@ -96,6 +96,8 @@ const AFFIX_POOL = [
   { key: 'crit', label: '暴击率', base: 0.02, pct: true }
 ];
 
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
 export function itemScale(depth) { return 1 + 0.14 * (depth - 1); }
 
 export function generateItem(depth, rng = Math.random, forcedQuality = null) {
@@ -328,137 +330,494 @@ export function createCompanion(depth, forcedRace = null) {
   return u;
 }
 
-// 随机事件库：必含偶遇其他小队（encounterSquad）与救援（rescueSquad / rescuePerson）
+// ---------- 世界公会：开局即存在，随游玩竞争演化 ----------
+// 只做轻量世界层（势力数值、关系与纪事），完整公会经营留给后续版本
+export const WORLD_GUILD_TEMPLATES = [
+  { id: 'wg_iron', name: '铁誓佣兵团', icon: '🛡️', css: '#60a5fa', raceBias: 'human',
+    motto: '契约重于性命', power: 120, wealth: 220, reputation: 28, stance: 'friendly',
+    relation: 1, depthRange: [1, 6], members: 18 },
+  { id: 'wg_verdant', name: '苍翠之环', icon: '🌿', css: '#6fe3c4', raceBias: 'elf',
+    motto: '深渊亦有季候', power: 135, wealth: 160, reputation: 32, stance: 'friendly',
+    relation: 1, depthRange: [3, 10], members: 15 },
+  { id: 'wg_cinder', name: '灰烬牙', icon: '🪓', css: '#ff8a5c', raceBias: 'beast',
+    motto: '弱者不配分食', power: 165, wealth: 130, reputation: 8, stance: 'rival',
+    relation: -1, depthRange: [2, 9], members: 22 },
+  { id: 'wg_coin', name: '金鳞商会', icon: '🪙', css: '#fbbf24', raceBias: 'goblin',
+    motto: '没有买不到的路', power: 105, wealth: 340, reputation: 14, stance: 'neutral',
+    relation: 0, depthRange: [1, 7], members: 20 },
+  { id: 'wg_veil', name: '星帷秘会', icon: '🔮', css: '#c084fc', raceBias: null,
+    motto: '凝视深渊者亦被凝视', power: 180, wealth: 190, reputation: 20, stance: 'neutral',
+    relation: 0, depthRange: [6, 15], members: 12 }
+];
+
+export function createInitialWorldGuilds() {
+  return WORLD_GUILD_TEMPLATES.map(g => ({ ...g, status: 'active', age: 0 }));
+}
+
+const SQUAD_SUFFIX = ['斥候组', '先行队', '拾荒小队', '巡弋队', '掘深层小队', '火把队', '游侠组', '猎团'];
+
+// 小队档案：有公会 / 无公会两种来源；档案可序列化，用于日后重逢解锁额外选项
+export function createSquadProfile(g, opts = {}) {
+  const depth = g.depth || 1;
+  const guilds = (g.worldGuilds || []).filter(x => x.status === 'active');
+  const withGuild = opts.withGuild !== undefined ? opts.withGuild : Math.random() < 0.5;
+  let guild = null;
+  if (withGuild && guilds.length) {
+    // 有公会时优先匹配该公会的种族倾向，让世界设定自洽
+    const biased = opts.raceId ? guilds.filter(x => x.raceBias === opts.raceId) : [];
+    guild = biased.length && Math.random() < 0.65 ? pick(biased) : pick(guilds);
+  }
+  const raceId = opts.raceId || (guild?.raceBias && Math.random() < 0.55 ? guild.raceBias : null);
+  const candidate = createCompanion(depth, raceId);
+  const race = RACES[candidate.raceId];
+  const memberCount = 2 + Math.floor(Math.random() * 2);
+  const squadName = guild
+    ? `${guild.name}·${SQUAD_SUFFIX[Math.floor(Math.random() * SQUAD_SUFFIX.length)]}`
+    : `${race.name}${SQUAD_SUFFIX[Math.floor(Math.random() * SQUAD_SUFFIX.length)]}`;
+  const squad = {
+    id: 'sq_' + Math.random().toString(36).slice(2, 9),
+    name: squadName,
+    raceId: candidate.raceId,
+    leaderName: candidate.name,
+    guildId: guild ? guild.id : null,
+    guildName: guild ? guild.name : null,
+    memberCount,
+    candidate,
+    flags: {},
+    bond: 0,
+    firstDepth: depth,
+    lastDepth: depth,
+    lastSeenTurn: g.worldTurn || 0,
+    note: ''
+  };
+  candidate.squadId = squad.id;
+  candidate.guildId = squad.guildId;
+  candidate.guildName = squad.guildName;
+  return squad;
+}
+
+export function squadIntro(squad) {
+  const race = RACES[squad.raceId];
+  const c = squad.candidate;
+  return `${squad.name}（${race.icon}${race.name} · ${c.name} Lv.${c.level} · ${squad.guildId ? '隶属【' + squad.guildName + '】' : '无公会 · 独立组队'}）`;
+}
+
+export const BOND_LABELS = {
+  helped: '曾并肩退敌', rescued: '曾出手相救', cardGiven: '收过公会名片',
+  traded: '有过交易', sharedFire: '共宿篝火', refused: '曾婉拒邀约',
+  intel: '交换过情报', betrayed: '有过旧怨', escort: '曾护送同行'
+};
+
+// ---------- 随机事件库 ----------
+// 设计约束：所有选项在「选择前」只描述行动意图，不泄露奖励、惩罚、成功率或是否触发战斗；
+// 结果统一在选择后由 game.js 结算并揭示。special 事件额外挂靠小队档案与长期后果。
 export const EVENTS = [
+  // ========== 一、小队与人际关系（特殊事件，带长期后果） ==========
   {
     id: 'encounterSquad', icon: '⚔️', title: '偶遇探索小队', minDepth: 1, weight: 14,
-    text: () => `火把的光在拐角处交汇，一支小队正停下脚步。领队抬手示意你们别动，目光在你们的徽记上停留片刻。\n「${['另一支下来的人？','这层归我们探过了。','看装束，不像地牢里的东西。'][Math.floor(Math.random()*3)]}」`,
+    squadEvent: true, special: true,
+    text: (g, ctx) => ctx?.isReunion
+      ? `转过石柱，你们又撞见了${ctx.squad.name}。${ctx.squad.candidate.name}一眼认出你们的徽记，抬手示意随从暂且按住兵刃。\n「又是你们。这回是同行，还是别的事？」`
+      : `火把的光在拐角处交汇，一支小队正停下脚步。领队抬手示意你们别动，目光在你们的徽记上停留片刻。\n「${['另一支下来的人？','这层归我们探过了。','看装束，不像地牢里的东西。'][Math.floor(Math.random()*3)]}」`,
     speaker: '陌生小队领队',
-    build: (g) => {
-      const candidate = createCompanion(g.depth);
-      return { candidate, intro: `${candidate.name}（${RACES[candidate.raceId].name} · Lv.${candidate.level}）` };
+    build: (g, acq) => {
+      const squad = acq || createSquadProfile(g);
+      return { candidate: squad.candidate, squad, intro: squadIntro(squad), isReunion: !!acq };
     },
     choices: [
-      { label: '友好交谈，试探结盟', key: 'talk', desc: '按魅力/声誉/种族判定招募', outcome: 'recruit' },
-      { label: '提出交易：用财富换取同行', key: 'trade', cost: 40, desc: '花费 40 财富，显著提升招募成功率', outcome: 'recruitTrade' },
-      { label: '切磋一场，以实力服人', key: 'spar', requires: 'strong', desc: '需队伍实力达到对方要求', outcome: 'spar' },
-      { label: '错身而过，各自前行', key: 'leave', desc: '不发生冲突', outcome: 'leave' }
+      { label: '上前攀谈，问问这层的见闻', key: 'talk', desc: '以交谈试探彼此的立场', outcome: 'recruit' },
+      { label: '提议分摊补给，换取一段同行', key: 'trade', cost: 40, desc: '拿出一笔补给作为诚意', outcome: 'recruitTrade' },
+      { label: '邀对方切磋一两招', key: 'spar', requires: 'strong', desc: '以实力开口，不靠言辞', outcome: 'spar' },
+      { label: '点头致意，错身而过', key: 'leave', desc: '各走各的路', outcome: 'leave' }
     ]
   },
   {
     id: 'rescueSquad', icon: '🆘', title: '被困的探险小队', minDepth: 2, weight: 13,
-    text: () => `甬道深处传来断断续续的敲击声。一队被塌陷石柱困住的人正靠着余烬火把支撑，其中一人手臂流血不止。\n「救……救我们出去！上面的人不会再下来了……」`,
+    squadEvent: true, special: true,
+    text: (g, ctx) => `甬道深处传来断断续续的敲击声。${ctx?.squad?.name || '一队下潜者'}被塌陷石柱困在余烬火把旁，其中一人手臂流血不止。\n「救……救我们出去！上面的人不会再下来了……」`,
     speaker: '被困者',
-    build: (g) => {
-      const candidate = createCompanion(g.depth);
-      return { candidate, intro: `${candidate.name}（${RACES[candidate.raceId].name} · Lv.${candidate.level}）` };
+    build: (g, acq) => {
+      const squad = acq || createSquadProfile(g);
+      return { candidate: squad.candidate, squad, intro: squadIntro(squad), isReunion: !!acq };
     },
     choices: [
-      { label: '合力搬开石柱（触发招募判定）', key: 'lift', requires: 'strong', desc: '实力足够才可救人，成功后可邀请加入', outcome: 'rescueRecruit' },
-      { label: '置办工具撬开缝隙', key: 'dig', cost: 20, desc: '花费 20 财富，成功率更高', outcome: 'rescueRecruit' },
-      { label: '留下补给后离开', key: 'supply', desc: '消耗 15 财富，获得声誉', outcome: 'rescueSupply' },
-      { label: '视而不见，继续下潜', key: 'ignore', desc: '声誉下降', outcome: 'ignore' }
+      { label: '合力搬开压顶的石柱', key: 'lift', requires: 'strong', desc: '靠队伍的臂力硬撑', outcome: 'rescueRecruit' },
+      { label: '置办撬杠与绳索，慢慢凿开缝隙', key: 'dig', cost: 20, desc: '先备齐工具再动手', outcome: 'rescueRecruit' },
+      { label: '把干粮与药剂从缝隙递进去', key: 'supply', desc: '留下能撑到救援的物资', outcome: 'rescueSupply' },
+      { label: '记下方位，继续下潜', key: 'ignore', desc: '不介入此事', outcome: 'ignore' }
     ]
   },
   {
-    id: 'rescuePerson', icon: '🩹', title: '废墟中的幸存者', minDepth: 1, weight: 12,
+    id: 'rescuePerson', icon: '🩹', title: '废墟中的幸存者', minDepth: 1, weight: 11,
+    special: true,
     text: () => `一具翻倒的营帐旁，半埋着一名昏迷的${['游侠','学徒','雇佣兵','医师'][Math.floor(Math.random()*4)]}。对方怀里还攥着半张残破的地图，呼吸微弱。`,
     speaker: '幸存者（昏迷）',
     build: (g) => {
-      const candidate = createCompanion(g.depth);
-      return { candidate, intro: `${candidate.name}（${RACES[candidate.raceId].name} · Lv.${candidate.level}）`, bonus: 0.08 };
+      const squad = createSquadProfile(g, { withGuild: Math.random() < 0.35, memberCount: 1 });
+      squad.name = squad.leaderName;
+      return { candidate: squad.candidate, squad, intro: squadIntro(squad), bonus: 0.08 };
     },
     choices: [
-      { label: '用药物与魔力救治，并邀请同行', key: 'heal', desc: '救治后按综合数值判定招募', outcome: 'rescueRecruit' },
-      { label: '兽族方式唤醒并震慑', key: 'intimidate', raceOnly: 'beast', desc: '兽族专属：实力达标时成功率大幅提升', outcome: 'rescueRecruitBeast' },
-      { label: '精灵自然之力安抚', key: 'soothe', raceOnly: 'elf', desc: '精灵专属：免费恢复并提升招募成功率', outcome: 'rescueRecruitElf' },
-      { label: '拿走地图与物资离开', key: 'loot', desc: '获得财富，声誉下降', outcome: 'loot' }
+      { label: '用药物与魔力救治，再问是否愿同行', key: 'heal', desc: '先救人，再开口', outcome: 'rescueRecruit' },
+      { label: '以兽族的方式把她摇醒', key: 'intimidate', raceOnly: 'beast', desc: '粗野，但直接', outcome: 'rescueRecruitBeast' },
+      { label: '以精灵的安抚之语唤回神识', key: 'soothe', raceOnly: 'elf', desc: '顺着自然的节拍低语', outcome: 'rescueRecruitElf' },
+      { label: '取走地图与钱袋', key: 'loot', desc: '不唤醒对方', outcome: 'loot' }
     ]
   },
   {
-    id: 'abandonedCamp', icon: '🏕️', title: '废弃营地', minDepth: 1, weight: 11,
+    id: 'squadAmbush', icon: '🔥', title: '被围攻的小队', minDepth: 2, weight: 14,
+    squadEvent: true, special: true,
+    text: (g, ctx) => `甬道尽头杀声骤起。${ctx?.squad?.name || '一支小队'}被三头深渊兽逼进死角，领队一侧已经见血，长柄武器抵着石壁勉强招架。\n他们看见了你们，却没来得及喊话。`,
+    speaker: '混战中的领队',
+    build: (g, acq) => {
+      const squad = acq || createSquadProfile(g);
+      return { candidate: squad.candidate, squad, intro: squadIntro(squad), isReunion: !!acq };
+    },
+    choices: [
+      { label: '从侧翼切入，与她们背靠背作战', key: 'help', desc: '先把眼前的怪物解决掉', outcome: 'helpSquadRecruit' },
+      { label: '高声呼应，佯作包抄牵制敌群', key: 'flank', desc: '不必贴身，先乱其阵脚', outcome: 'helpSquadRecruit' },
+      { label: '退到石门后静观其变', key: 'watch', desc: '不表态', outcome: 'squadWatch' },
+      { label: '趁乱从她们身后取走行囊', key: 'rob', desc: '混战是最好的掩护', outcome: 'squadRob' }
+    ]
+  },
+  {
+    id: 'squadCampfire', icon: '🏕️', title: '同一堆篝火', minDepth: 1, weight: 10,
+    squadEvent: true, special: true,
+    text: (g, ctx) => `安全屋的火堆旁已经坐着人。${ctx?.squad?.name || '另一支小队'}把武器横在膝上，往火里添了一块干柴，给你们挪出半边石阶。\n「火是共用的，话随你说。」`,
+    speaker: '篝火旁的领队',
+    build: (g, acq) => {
+      const squad = acq || createSquadProfile(g);
+      return { candidate: squad.candidate, squad, intro: squadIntro(squad), isReunion: !!acq };
+    },
+    choices: [
+      { label: '坐下分食，交换各层见闻', key: 'share', desc: '把情报摊在火光里', outcome: 'campShare' },
+      { label: '拿出物资，谈一笔买卖', key: 'trade', desc: '以物易物', outcome: 'campTrade' },
+      { label: '比试一场，点到为止', key: 'spar', desc: '以招式会友', outcome: 'campSpar' },
+      { label: '向对方提起同行的可能', key: 'recruit', desc: '把话往长远里说', outcome: 'recruit' },
+      { label: '道谢后另找角落歇脚', key: 'leave', desc: '保持距离', outcome: 'leave' }
+    ]
+  },
+  {
+    id: 'rivalSquad', icon: '💎', title: '同一件遗物', minDepth: 2, weight: 9,
+    squadEvent: true, special: true,
+    text: (g, ctx) => `石匣刚被撬开一半，另一支小队的手也按了上来。${ctx?.squad?.name || '对方领队'}眯起眼，指节扣紧了刀柄。\n匣中只剩一件东西，火把把两边的影子拉得很长。`,
+    speaker: '石匣旁的领队',
+    build: (g, acq) => {
+      const squad = acq || createSquadProfile(g);
+      return { candidate: squad.candidate, squad, intro: squadIntro(squad), isReunion: !!acq };
+    },
+    choices: [
+      { label: '收手退开，让对方先取', key: 'yield', desc: '不为此物翻脸', outcome: 'rivalYield' },
+      { label: '出价买下这份归属', key: 'bid', cost: 30, desc: '先谈一个价', outcome: 'rivalBid' },
+      { label: '谁也不让，直接亮兵刃', key: 'contest', desc: '凭本事定归属', outcome: 'rivalContest' },
+      { label: '提议各出一半人力，共享此物', key: 'propose', desc: '把对手变成伙伴', outcome: 'rivalPropose' }
+    ]
+  },
+  {
+    id: 'woundedMessenger', icon: '✉️', title: '受伤的公会信使', minDepth: 2, weight: 8,
+    special: true,
+    text: (g) => {
+      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+      return `一个胸口缠着渗血布条的人倚在墙根，怀里死死捂着封有【${guild.name}】火漆的密函。\n「帮我……把它送到上层联络点。别让灰烬里的人截去……」`;
+    },
+    speaker: '垂死的信使',
+    build: (g) => ({ targetGuild: pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0] }),
+    choices: [
+      { label: '替他护送密函到联络点', key: 'escort', desc: '接过火漆封好的信', outcome: 'messengerEscort' },
+      { label: '替他回报口信，不碰那封信', key: 'deliver', desc: '只带一句口头交代', outcome: 'messengerEscort' },
+      { label: '拆开火漆，看看写了什么', key: 'intercept', desc: '先读内容再说', outcome: 'messengerIntercept' },
+      { label: '扶他到通风处，其余不插手', key: 'ignore', desc: '只做举手之劳', outcome: 'messengerIgnore' }
+    ]
+  },
+  {
+    id: 'guildEnvoy', icon: '🎴', title: '递名片的使节', minDepth: 3, weight: 8,
+    special: true,
+    text: (g) => {
+      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+      return `一个衣饰整洁得与地牢格格不入的人拦在石阶上，双手呈上一张压印徽记的名片。\n「【${guild.name}】听说了你们的事。${guild.motto}——不知阁下可有意坐下来谈？」`;
+    },
+    speaker: '公会使节',
+    build: (g) => {
+      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+      const squad = createSquadProfile(g, { withGuild: true, raceId: guild.raceBias });
+      squad.guildId = guild.id; squad.guildName = guild.name;
+      squad.candidate.guildId = guild.id; squad.candidate.guildName = guild.name;
+      squad.candidate.squadId = squad.id;
+      return { targetGuild: guild, squad, candidate: squad.candidate, intro: squadIntro(squad) };
+    },
+    choices: [
+      { label: '接过名片，听听对方的条件', key: 'accept', desc: '先坐下来谈', outcome: 'envoyAccept' },
+      { label: '反问：你们能替我们做什么', key: 'counter', desc: '把话题扳回自己这边', outcome: 'envoyCounter' },
+      { label: '借机打探他们队里有没有愿换门庭的人', key: 'recruit', desc: '把话头引向人心', outcome: 'recruit' },
+      { label: '婉言谢绝，径直下潜', key: 'decline', desc: '不结这个缘', outcome: 'envoyDecline' }
+    ]
+  },
+  {
+    id: 'deserter', icon: '🏳️', title: '脱队者', minDepth: 3, weight: 7,
+    special: true,
+    text: (g) => {
+      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+      return `一个卸了徽章的人蹲在岔口，盔甲上还留着【${guild.name}】的印记。\n「我不回去了……这层以下没人管我们死活。你们收不收我？」`;
+    },
+    speaker: '卸下徽章的人',
+    build: (g) => {
+      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+      const squad = createSquadProfile(g, { withGuild: false });
+      squad.guildId = guild.id; squad.guildName = guild.name;
+      squad.name = `${guild.name}·脱队者`;
+      squad.candidate.guildId = guild.id; squad.candidate.guildName = guild.name;
+      squad.candidate.squadId = squad.id;
+      return { candidate: squad.candidate, squad, intro: squadIntro(squad), targetGuild: guild };
+    },
+    choices: [
+      { label: '收留他，不问旧账', key: 'shelter', desc: '给他一个位置', outcome: 'deserterShelter' },
+      { label: '按规矩把他交还原公会', key: 'return', desc: '不替人背弃契约', outcome: 'deserterReturn' },
+      { label: '索要一笔「带路费」再放人', key: 'ransom', desc: '先谈价钱', outcome: 'deserterRansom' },
+      { label: '不理会，继续赶路', key: 'leave', desc: '与他无关', outcome: 'leave' }
+    ]
+  },
+  {
+    id: 'reunionSquad', icon: '🤝', title: '旧识重逢', minDepth: 2, weight: 10,
+    squadEvent: true, special: true, reunionOnly: true,
+    available: (g) => Object.keys(g.acquaintances || {}).length > 0,
+    text: (g, ctx) => `火把转过一道弯，你认出了那面熟悉的队旗。${ctx.squad.name}正停在水渍前清点装备，${ctx.squad.candidate.name}抬头看见你，愣了一瞬，随即扬了扬下巴。\n「${ctx.squad.flags.helped || ctx.squad.flags.rescued ? '又见面了。上回的账，我一直记着。' : ctx.squad.flags.cardGiven ? '名片还留着吧？这次总该多聊两句。' : '巧了，这层又撞上你们。'}」`,
+    speaker: '旧识领队',
+    build: (g, acq) => {
+      const squad = acq;
+      return { candidate: squad.candidate, squad, intro: squadIntro(squad), isReunion: true, choices: reunionChoices(g, squad) };
+    },
+    choices: []
+  },
+
+  // ========== 二、遗迹与深层探索 ==========
+  {
+    id: 'abandonedCamp', icon: '🏕️', title: '废弃营地', minDepth: 1, weight: 10,
     text: () => `篝火早已熄灭，帐篷被撕开一道口子。石桌上留着半份干粮、几枚散落的钱币，还有一本写满潦草笔迹的日志。\n「……第七层以下的东西，不该用火照……」`,
     choices: [
-      { label: '搜刮营地', key: 'search', desc: '获得财富，有小概率触发伏击', outcome: 'search' },
-      { label: '阅读日志', key: 'read', desc: '获得经验与线索', outcome: 'read' },
-      { label: '在此短暂休整', key: 'rest', desc: '全队回复 25% 生命与法力', outcome: 'rest' }
+      { label: '翻遍帐篷与石桌', key: 'search', desc: '仔细搜一遍', outcome: 'search' },
+      { label: '就着余光读那本日志', key: 'read', desc: '看清前人的笔迹', outcome: 'read' },
+      { label: '添些柴火，在此歇脚', key: 'rest', desc: '让队伍缓一缓', outcome: 'rest' }
     ]
   },
   {
-    id: 'ancientAltar', icon: '🕯️', title: '古老祭坛', minDepth: 2, weight: 10,
+    id: 'ancientAltar', icon: '🕯️', title: '古老祭坛', minDepth: 2, weight: 9,
     text: () => `黑石祭坛上嵌着一枚跳动的晶体，四周刻着早已失传的铭文。靠近时，你听见自己的心跳与它渐渐同频。\n「献上些什么，换取些些什么。」`,
     choices: [
-      { label: '献上 30 财富换取祝福', key: 'gold', cost: 30, desc: '随机获得永久属性或技能点', outcome: 'altarGold' },
-      { label: '献上一部分生命', key: 'blood', desc: '损失 15% 生命，获得大量经验', outcome: 'altarBlood' },
-      { label: '哥布林式顺手拿走晶体', key: 'steal', raceOnly: 'goblin', desc: '哥布林专属：财富大增，但可能惊动守卫', outcome: 'altarSteal' },
-      { label: '不打扰，绕行', key: 'leave', desc: '无事发生', outcome: 'leave' }
+      { label: '把钱币放进祭坛凹槽', key: 'gold', cost: 30, desc: '按铭文所示献金', outcome: 'altarGold' },
+      { label: '以指尖血沿刻痕抹过', key: 'blood', desc: '让血代替语言', outcome: 'altarBlood' },
+      { label: '把那枚晶体撬下来', key: 'steal', raceOnly: 'goblin', desc: '先下手为强', outcome: 'altarSteal' },
+      { label: '收起手，绕开祭坛', key: 'leave', desc: '不打扰它', outcome: 'leave' }
     ]
   },
   {
-    id: 'wishingSpring', icon: '⛲', title: '幽蓝泉眼', minDepth: 1, weight: 10,
+    id: 'wishingSpring', icon: '⛲', title: '幽蓝泉眼', minDepth: 1, weight: 9,
     text: () => `一汪幽蓝色的泉水从岩缝中渗出，水面平静得没有一丝波纹。掬一捧在手心，凉意顺着指骨往上爬。`,
     choices: [
-      { label: '饮水恢复', key: 'drink', desc: '全队回复 40% 生命与法力', outcome: 'springHeal' },
-      { label: '以精灵之力唤醒泉灵', key: 'elf', raceOnly: 'elf', desc: '精灵专属：全队回满并提升声誉', outcome: 'springElf' },
-      { label: '投入钱币许愿', key: 'coin', cost: 15, desc: '随机增益', outcome: 'springWish' }
+      { label: '俯身饮下泉水', key: 'drink', desc: '让队伍都喝一点', outcome: 'springHeal' },
+      { label: '以精灵之语呼唤泉底的东西', key: 'elf', raceOnly: 'elf', desc: '轻声与它对话', outcome: 'springElf' },
+      { label: '投一枚钱币进泉眼', key: 'coin', cost: 15, desc: '按旧俗许个愿', outcome: 'springWish' }
     ]
   },
   {
-    id: 'collapsedCaravan', icon: '📦', title: '倾覆的商队', minDepth: 2, weight: 9,
+    id: 'collapsedCaravan', icon: '📦', title: '倾覆的商队', minDepth: 2, weight: 8,
     text: () => `木车侧翻在碎石堆里，货箱散了一地，几匹驮兽的残骸旁还带着商会的火漆印记。空气里有淡淡的香料与血腥味。`,
     choices: [
-      { label: '仔细清点货物', key: 'loot', desc: '获得财富与装备', outcome: 'caravanLoot' },
-      { label: '寻找幸存者并护送', key: 'escort', desc: '获得声誉与经验', outcome: 'caravanEscort' },
-      { label: '人族出面立据归还商会', key: 'guild', raceOnly: 'human', desc: '人族专属：声誉与财富双收', outcome: 'caravanHuman' }
+      { label: '逐一清点散落的货箱', key: 'loot', desc: '看看还剩下什么', outcome: 'caravanLoot' },
+      { label: '顺着血迹寻找活口', key: 'escort', desc: '先救人', outcome: 'caravanEscort' },
+      { label: '以人族商契名义整理失物', key: 'guild', raceOnly: 'human', desc: '按规矩立据', outcome: 'caravanHuman' }
     ]
   },
   {
-    id: 'trapCorridor', icon: '⚙️', title: '机关长廊', minDepth: 3, weight: 9,
+    id: 'trapCorridor', icon: '⚙️', title: '机关长廊', minDepth: 3, weight: 8,
     text: () => `地砖间有细微的错位，墙缝里隐约可见弩孔。地上散落着几支已经折断的箭矢——有人比你先来过，但没能走过去。`,
     choices: [
-      { label: '靠敏捷强行穿越', key: 'dash', desc: '按敏捷判定，失败受伤', outcome: 'trapDash' },
-      { label: '哥布林拆解机关', key: 'disable', raceOnly: 'goblin', desc: '哥布林专属：无伤通过并回收部件', outcome: 'trapGoblin' },
-      { label: '用护具硬扛过去', key: 'tank', desc: '受到少量伤害，安全通过', outcome: 'trapTank' }
+      { label: '贴着墙缝快步冲过去', key: 'dash', desc: '靠身法抢时间', outcome: 'trapDash' },
+      { label: '蹲下拆解地砖下的机括', key: 'disable', raceOnly: 'goblin', desc: '先从根上断掉它', outcome: 'trapGoblin' },
+      { label: '举盾护住要害，一步步踏过去', key: 'tank', desc: '以厚度换安稳', outcome: 'trapTank' }
     ]
   },
+  {
+    id: 'memoryStone', icon: '🪨', title: '记忆石碑', minDepth: 2, weight: 7,
+    text: () => `石碑上密密麻麻刻着历届下潜者的名字，最新的一行还带着未干的凿痕。指尖触上去，某段不属于你的记忆一闪而过。`,
+    choices: [
+      { label: '把掌心按在碑面上', key: 'read', desc: '读一段前人的记忆', outcome: 'memoryRead' },
+      { label: '借凿子在最末刻下名字', key: 'carve', cost: 10, desc: '留下自己的痕迹', outcome: 'memoryCarve' }
+    ]
+  },
+  {
+    id: 'forkedTunnel', icon: '🪜', title: '分岔的巷道', minDepth: 1, weight: 8,
+    text: () => `前方裂成两条路：左边飘着烤肉香与微弱灯火，右边只有冷风与更深的黑暗。地上有一行匆忙抹去的脚印。`,
+    choices: [
+      { label: '往有灯火的那侧走', key: 'left', desc: '先看看有没有补给', outcome: 'forkLeft' },
+      { label: '往更黑的那侧走', key: 'right', desc: '不避开未知', outcome: 'forkRight' },
+      { label: '蹲下细辨被抹去的足迹', key: 'track', raceOnly: 'elf', desc: '让痕迹自己说话', outcome: 'forkElf' }
+    ]
+  },
+  {
+    id: 'sunkenLibrary', icon: '📚', title: '沉没藏书室', minDepth: 4, weight: 7,
+    text: () => `半浸在冷水里的书架歪斜着，羊皮卷被水汽泡得发胀。其中一册仍摊在石台上，墨迹像刚干不久：「层非尽头，誓才是。」`,
+    choices: [
+      { label: '逐卷辨读尚能辨认的文字', key: 'study', desc: '沉下心读', outcome: 'libraryStudy' },
+      { label: '抄录残页带回', key: 'copy', desc: '把能带走的都记下', outcome: 'libraryCopy' },
+      { label: '把受潮的卷册拢起焚掉', key: 'burn', desc: '让它们归于灰', outcome: 'libraryBurn' }
+    ]
+  },
+  {
+    id: 'crystalCavern', icon: '💠', title: '晶簇洞窟', minDepth: 3, weight: 7,
+    text: () => `一整面岩壁长满幽紫晶簇，每一步都把火光折成数十道碎影。晶根深处有极轻的嗡鸣，像有什么正在缓慢呼吸。`,
+    choices: [
+      { label: '敲下最外层的晶簇', key: 'mine', desc: '取走能带走的部分', outcome: 'crystalMine' },
+      { label: '静立片刻，不动一物', key: 'leave', desc: '让嗡鸣自己平息', outcome: 'crystalLeave' },
+      { label: '以精灵之力与嗡鸣应和', key: 'elf', raceOnly: 'elf', desc: '试着听懂它的节拍', outcome: 'crystalElf' },
+      { label: '寻晶脉最密处下手', key: 'goblin', raceOnly: 'goblin', desc: '挑最值钱的那几根', outcome: 'crystalGoblin' }
+    ]
+  },
+  {
+    id: 'forgottenForge', icon: '⚒️', title: '遗忘锻炉', minDepth: 3, weight: 7,
+    text: () => `炉膛里竟还有暗红的余烬，铁砧上搁着一把未打完的短刃。风箱旁压着半张字条：「炉火认血，不认金。」`,
+    choices: [
+      { label: '把随身兵器架上铁砧重淬', key: 'temper', desc: '借余火再炼一次', outcome: 'forgeTemper' },
+      { label: '拆下金属件熔成锭子', key: 'melt', desc: '按重量算价值', outcome: 'forgeMelt' },
+      { label: '加固护甲与扣环', key: 'repair', desc: '先把身上要紧处补牢', outcome: 'forgeRepair' }
+    ]
+  },
+  {
+    id: 'echoChamber', icon: '🔊', title: '回音密室', minDepth: 4, weight: 6,
+    text: () => `圆顶石室把最轻的呼吸都反复送回耳边。你说出一个字，回声却比你多停顿了半拍，仿佛有谁在墙后学着你的口型。`,
+    choices: [
+      { label: '朝圆顶喊一声', key: 'call', desc: '看回声怎样答你', outcome: 'echoCall' },
+      { label: '闭上眼，静静听它重复什么', key: 'listen', desc: '不打断它', outcome: 'echoListen' },
+      { label: '以兽族长啸压过回声', key: 'beast', raceOnly: 'beast', desc: '用声浪正面撞回去', outcome: 'echoBeast' }
+    ]
+  },
+  {
+    id: 'boneOssuary', icon: '🦴', title: '无名骨冢', minDepth: 3, weight: 6,
+    text: () => `层层叠叠的骸骨砌成半人高的墙，每一具额骨上都刻着同一枚断环徽记。风穿过骨缝，发出近似叹息的声响。`,
+    choices: [
+      { label: '搬开碎石，把散落的遗骨归拢安葬', key: 'bury', desc: '给它们一个整齐的收束', outcome: 'ossuaryBury' },
+      { label: '从骨堆里挑出尚可用的器物', key: 'loot', desc: '只取有用之物', outcome: 'ossuaryLoot' },
+      { label: '拈起一枚额骨细看断环刻痕', key: 'read', desc: '追溯这枚徽记的来历', outcome: 'ossuaryRead' }
+    ]
+  },
+
+  // ========== 三、交易、势力与道德抉择 ==========
   {
     id: 'shadowMerchant', icon: '🛒', title: '提灯商人', minDepth: 1, weight: 8,
     text: () => `一件兜帽斗篷从阴影里浮出来，摊位上摆着几件来路不明的器物。\n「不问来处，不问去处。只问你出得起多少。」`,
     choices: [
-      { label: '花 45 财富买一件装备', key: 'buy', cost: 45, desc: '获得高于当前层数的装备', outcome: 'merchantBuy' },
-      { label: '花 25 财富买两瓶药剂', key: 'potion', cost: 25, desc: '补充治疗药剂', outcome: 'merchantPotion' },
-      { label: '哥布林讨价还价', key: 'haggle', raceOnly: 'goblin', desc: '哥布林专属：半价购入装备', outcome: 'merchantHaggle' },
-      { label: '离开', key: 'leave', desc: '无事发生', outcome: 'leave' }
+      { label: '挑一件带兜帽的器物', key: 'buy', cost: 45, desc: '问价，然后付账', outcome: 'merchantBuy' },
+      { label: '要两瓶封口的小药瓶', key: 'potion', cost: 25, desc: '按摊上的价拿货', outcome: 'merchantPotion' },
+      { label: '哥布林式地跟摊主磨半天价', key: 'haggle', raceOnly: 'goblin', desc: '从话缝里抠出便宜', outcome: 'merchantHaggle' },
+      { label: '看一眼便走开', key: 'leave', desc: '不接话', outcome: 'leave' }
     ]
   },
   {
-    id: 'cagedMage', icon: '🔮', title: '铁笼中的术士', minDepth: 3, weight: 8,
+    id: 'cagedMage', icon: '🔮', title: '铁笼中的术士', minDepth: 3, weight: 7,
     text: () => `铁笼悬在半空，里面的老人须发皆白，手腕上锁着抑制魔力的铸环。\n「放我下来，我教你一记不在教科书里的法子。」`,
     choices: [
-      { label: '砸开铁笼', key: 'free', desc: '获得技能点与经验', outcome: 'mageFree' },
-      { label: '兽族以蛮力撕开锁链', key: 'smash', raceOnly: 'beast', desc: '兽族专属：额外获得力量属性', outcome: 'mageBeast' },
-      { label: '交易：给他药剂换法术', key: 'deal', cost: 20, desc: '获得技能点', outcome: 'mageDeal' },
-      { label: '离开', key: 'leave', desc: '无事发生', outcome: 'leave' }
+      { label: '抬手砸开铁笼的锁扣', key: 'free', desc: '先让人下来', outcome: 'mageFree' },
+      { label: '以蛮力把整条锁链崩断', key: 'smash', raceOnly: 'beast', desc: '不必费心找钥匙', outcome: 'mageBeast' },
+      { label: '递去药剂，换他一句口诀', key: 'deal', cost: 20, desc: '按他开的价交易', outcome: 'mageDeal' },
+      { label: '任由铁笼悬在原地', key: 'leave', desc: '不涉此事', outcome: 'leave' }
     ]
   },
   {
-    id: 'memoryStone', icon: '🪨', title: '记忆石碑', minDepth: 2, weight: 8,
-    text: () => `石碑上密密麻麻刻着历届下潜者的名字，最新的一行还带着未干的凿痕。指尖触上去，某段不属于你的记忆一闪而过。`,
+    id: 'dungeonBroker', icon: '📜', title: '深渊掮客', minDepth: 3, weight: 7,
+    special: true,
+    text: (g) => {
+      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+      return `石壁凹槽里塞着一卷悬赏羊皮纸，落款没有姓名，只压着一枚各公会都认的暗记。\n「最近【${guild.name}】的巡逻队在这一带很活跃。活儿不少，看你们接不接。」`;
+    },
+    speaker: '掮客的留字',
+    build: (g) => ({ targetGuild: pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0] }),
     choices: [
-      { label: '读取记忆', key: 'read', desc: '获得经验与自由属性点', outcome: 'memoryRead' },
-      { label: '刻下自己的名字', key: 'carve', cost: 10, desc: '获得声誉', outcome: 'memoryCarve' }
+      { label: '接下悬赏，去寻那支巡逻队', key: 'bounty', desc: '按羊皮纸上的方位动身', outcome: 'brokerBounty' },
+      { label: '只买一份各层势力与公会情报', key: 'intel', desc: '先弄清局面', outcome: 'brokerIntel' },
+      { label: '把别队的行踪卖给掮客', key: 'sell', desc: '换一笔干脆的报酬', outcome: 'brokerSell' },
+      { label: '把羊皮纸塞回凹槽', key: 'leave', desc: '不接这单', outcome: 'leave' }
     ]
   },
   {
-    id: 'forkedTunnel', icon: '🪜', title: '分岔的巷道', minDepth: 1, weight: 9,
-    text: () => `前方裂成两条路：左边飘着烤肉香与微弱灯火，右边只有冷风与更深的黑暗。地上有一行匆忙抹去的脚印。`,
+    id: 'starvingRefugees', icon: '🍲', title: '断粮的避难者', minDepth: 2, weight: 8,
+    special: true,
+    text: () => `坍塌的石拱下蜷着几个人，火堆只剩青烟。见你们过来，最先站起的那位把空水囊晃了晃，没敢开口要什么。\n其中一名腰间挂着剑，目光一直落在你们的装备上。`,
+    speaker: '避难者',
+    build: (g) => {
+      const squad = createSquadProfile(g, { withGuild: false });
+      return { candidate: squad.candidate, squad, intro: squadIntro(squad) };
+    },
     choices: [
-      { label: '走左路：寻找补给', key: 'left', desc: '获得财富与恢复', outcome: 'forkLeft' },
-      { label: '走右路：直面危险', key: 'right', desc: '触发一场精英战，奖励丰厚', outcome: 'forkRight' },
-      { label: '精灵辨认痕迹', key: 'track', raceOnly: 'elf', desc: '精灵专属：避开伏击并拾取遗失物', outcome: 'forkElf' }
+      { label: '把随身的干粮与药剂分给他们', key: 'feed', desc: '先填饱肚子', outcome: 'refugeFeed' },
+      { label: '向腰间带剑的那位提出同行邀请', key: 'recruit', desc: '问问她愿不愿走', outcome: 'refugeRecruit' },
+      { label: '向附近公会报信，让他们来处置', key: 'report', desc: '把这批人交出去', outcome: 'refugeReport' },
+      { label: '绕开石拱继续赶路', key: 'leave', desc: '不停留', outcome: 'leave' }
+    ]
+  },
+  {
+    id: 'poisonedWell', icon: '☠️', title: '泛绿的水潭', minDepth: 3, weight: 6,
+    text: () => `一潭积水浮着薄薄的绿膜，潭边散着几只翻肚的噬鼠。石壁上有人用炭条草草画了一枚公会徽记，又被狠狠划掉。`,
+    choices: [
+      { label: '用法术与药剂把水净化', key: 'purify', desc: '费些力气处理干净', outcome: 'wellPurify' },
+      { label: '忍着异味掬水饮用', key: 'drink', desc: '赌一把', outcome: 'wellDrink' },
+      { label: '在潭边补上另一支小队的徽记', key: 'blame', desc: '把这事栽到别人头上', outcome: 'wellBlame' }
+    ]
+  },
+  {
+    id: 'ancientPact', icon: '🗝️', title: '石门上的旧誓', minDepth: 4, weight: 6,
+    special: true,
+    text: () => `一道半掩的石门上刻着逐层下潜的誓词，末尾留了一行空位：「后来者，若承此约——」。门缝里透出的风带着铁锈与香灰的味道。`,
+    choices: [
+      { label: '以血在空位按下指印', key: 'blood', desc: '按旧礼立誓', outcome: 'pactBlood' },
+      { label: '念出誓词，不留下痕迹', key: 'oath', desc: '只许诺，不立契', outcome: 'pactOath' },
+      { label: '把刻字凿毁，推门而入', key: 'break', desc: '不认这道约束', outcome: 'pactBreak' }
+    ]
+  },
+  {
+    id: 'mirrorPool', icon: '🪞', title: '镜像之池', minDepth: 4, weight: 6,
+    text: () => `黑水如镜，映出的却不是此刻的你们：镜中的队伍更疲惫，也更锋利。水面下似乎还有另一层光在缓慢翻转。`,
+    choices: [
+      { label: '俯身凝视镜中的自己', key: 'gaze', desc: '看清另一种可能', outcome: 'mirrorGaze' },
+      { label: '把一件随身之物沉入池底', key: 'offer', desc: '做个交换', outcome: 'mirrorOffer' },
+      { label: '以精灵之语问镜中之影', key: 'elf', raceOnly: 'elf', desc: '先开口的一方未必输', outcome: 'mirrorElf' }
+    ]
+  },
+  {
+    id: 'bellTower', icon: '🔔', title: '深渊钟楼', minDepth: 3, weight: 6,
+    text: () => `半截铜钟斜挂在裂开的石梁上，钟身覆满青锈，钟舌却仍悬得端正。旁人用炭笔记了一句：「一声唤敌，三声引路。」`,
+    choices: [
+      { label: '用力撞响铜钟', key: 'ring', desc: '让声音传出去', outcome: 'bellRing' },
+      { label: '卸下钟舌收进背包', key: 'silent', desc: '让钟从此安静', outcome: 'bellSilent' },
+      { label: '按人族旧仪辨听钟身裂纹', key: 'human', raceOnly: 'human', desc: '读懂铸钟人的记号', outcome: 'bellHuman' }
     ]
   }
 ];
+
+// 重逢事件的动态选项：只描述行动意图，依据既往抉择解锁，结果仍在选择后揭晓
+export function reunionChoices(g, squad) {
+  const f = squad.flags || {};
+  const list = [
+    { label: '打声招呼，问起她们近来的下行路线', key: 'reunionTalk', desc: '先寒暄', outcome: 'reunionTalk' },
+    { label: '提议这一段路并肩走', key: 'reunionAid', desc: '把队伍并到一处', outcome: 'reunionAid' }
+  ];
+  if (f.helped || f.rescued) {
+    list.push({ label: '把上回未说完的邀请再提一次', key: 'reunionRecruit', desc: '旧话重提', outcome: 'reunionRecruit' });
+    list.push({ label: '请她们替你们照看侧翼', key: 'reunionFight', desc: '把后背交给旧识', outcome: 'reunionFight' });
+  }
+  if (f.cardGiven && squad.guildId) {
+    list.push({ label: '亮出那张公会名片，托她们递句话', key: 'reunionCard', desc: '借名片搭线', outcome: 'reunionCard' });
+  }
+  if (squad.guildId && (g.worldGuilds || []).some(x => x.id === squad.guildId && x.relation >= 2)) {
+    list.push({ label: '请她们引荐，拜访所属公会的联络点', key: 'reunionVisit', desc: '顺着关系往上走', outcome: 'reunionVisit' });
+  }
+  if (f.refused && !f.joined) {
+    list.push({ label: '再谈一次入队的事', key: 'reunionRetry', desc: '给彼此一个新的答复', outcome: 'reunionRetry' });
+  }
+  if (f.betrayed) {
+    list.push({ label: '把旧账摆到台面上', key: 'reunionFeud', desc: '正面面对那段过往', outcome: 'reunionFeud' });
+  }
+  list.push({ label: '道个别，各自下潜', key: 'leave', desc: '不多停留', outcome: 'leave' });
+  return list;
+}
 
 // 探索节点类型权重
 export const NODE_TYPES = [
