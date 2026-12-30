@@ -1,7 +1,8 @@
 // 深渊行会 · 双端 UI 与文字叙述界面
 import {
   RACES, STATS, SKILLS, COMMON_SKILL_IDS, SLOTS, QUALITIES, GUILD, EVOLUTIONS,
-  BOND_LABELS, xpNeeded, unitStats, partyPower
+  BOND_LABELS, xpNeeded, unitStats, partyPower,
+  activeWorldGuilds, rankedWorldGuilds, guildScore
 } from './config.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
@@ -112,7 +113,8 @@ export class UI {
   renderSurface() {
     const g = this.game;
     const tab = g.tab || 'guild';
-    const tabs = [['guild','🏛️ 公会'], ['world','🌐 世界公会'], ['party','👥 编队'], ['gear','🎒 整备'], ['portal','🌀 传送门']];
+    const guildTotal = activeWorldGuilds(g).length;
+    const tabs = [['guild','🏛️ 公会'], ['world',`🌐 世界公会 ${guildTotal}`], ['party','👥 编队'], ['gear','🎒 整备'], ['portal','🌀 传送门']];
     let body = '';
     if (tab === 'guild') {
       body = g.guildLevel === 0 ? `
@@ -131,28 +133,47 @@ export class UI {
         </button>
         <p class="panel-sub" style="margin-top:8px">每升一级：可招募 +2 人、下潜同行 +1 人。招募上限与同行人数理论上无上限。</p>`;
     } else if (tab === 'world') {
-      const guilds = g.worldGuilds || [];
+      const all = g.worldGuilds || [];
+      const active = activeWorldGuilds(g);
+      const top = rankedWorldGuilds(g, 5);
+      const absorbed = all.filter(x => x.status === 'absorbed');
       const acqs = Object.values(g.acquaintances || {});
       const relText = (r) => r >= 2 ? '友善' : r >= 1 ? '亲近' : r <= -2 ? '敌对' : r <= -1 ? '冷淡' : '中立';
-      body = `<p class="panel-sub">地牢上下共有数家公会彼此竞争，势力、地盘与关系会随你的下潜不断变化（世界轮次 W${g.worldTurn || 0}）。详细的公会经营后续开放。</p>
-        <div class="grid2">${guilds.map(w => `<div class="item-row" style="align-items:flex-start;flex-direction:column;gap:3px;border-left:3px solid ${w.css}">
-          <div><b>${w.icon} ${esc(w.name)}</b> <span class="tag ${w.relation >= 1 ? 'good' : w.relation <= -1 ? 'warn' : ''}">${relText(w.relation || 0)}</span>
-            ${w.status !== 'active' ? '<span class="tag warn">已被吞并</span>' : ''}</div>
-          <small style="color:var(--muted)">${esc(w.motto)} · 实力 ${w.power} · 财富 ${w.wealth} · 声誉 ${w.reputation} · 活跃 ${w.depthRange[0]}~${w.depthRange[1]} 层</small>
+      body = `<p class="panel-sub">地牢上下共 <b>${active.length}</b> 家公会：前五强列于榜上，其余 <b>${Math.max(0, active.length - top.length)}</b> 家小公会不上榜，只计入总数。小公会随时可能被前五吞并，也会有新势力补位（世界轮次 W${g.worldTurn || 0}）。</p>
+        <div class="row" style="margin-bottom:8px">
+          <span class="tag gold">现存公会总数 ${active.length} 家</span>
+          <span class="tag">前五强榜</span>
+          ${absorbed.length ? `<span class="tag warn">已被吞并 ${absorbed.length} 家</span>` : ''}
+        </div>
+        <div class="grid2">${top.map((w, idx) => `<div class="item-row" style="align-items:flex-start;flex-direction:column;gap:3px;border-left:3px solid ${w.css}">
+          <div><span class="tag gold">#${idx + 1}</span><b>${w.icon} ${esc(w.name)}</b> <span class="tag ${w.relation >= 1 ? 'good' : w.relation <= -1 ? 'warn' : ''}">${relText(w.relation || 0)}</span></div>
+          <small style="color:var(--muted)">${esc(w.motto)} · 综合 ${guildScore(w)} · 实力 ${w.power} · 财富 ${w.wealth} · 声誉 ${w.reputation}</small>
+          <small style="color:var(--muted)">成员 ${w.members} 人 · 活跃 ${w.depthRange[0]}~${w.depthRange[1]} 层 · ${w.tier === 'major' ? '老牌名门' : '后起之秀'}</small>
         </div>`).join('')}</div>
+        <p class="panel-sub" style="margin-top:8px">其余 ${Math.max(0, active.length - top.length)} 家小公会未列入榜上——它们正在夹缝里求生，也可能在某个世界轮次取而代之。</p>
+        ${absorbed.length ? `<details style="margin-top:6px"><summary style="cursor:pointer;color:var(--muted);font-size:12px">已被吞并的公会（${absorbed.length}）</summary>
+          <div class="row" style="margin-top:6px">${absorbed.slice(-8).map(w => `<span class="tag">${esc(w.name)} → ${esc(all.find(x => x.id === w.absorbedBy)?.name || '?')}</span>`).join('')}</div></details>` : ''}
+        <div class="panel-title" style="font-size:13px;margin-top:10px">被扣押的同伴（${(g.captives || []).length}）</div>
+        ${(g.captives || []).length ? `<div class="row">${g.captives.map(c => `<span class="tag warn">⛓️ ${esc(c.unit.name)} · 被${esc(c.captor?.name || '掠夺者')}扣押</span>`).join('')}</div>
+          <p class="panel-sub">继续探索时可能遇到掠夺者营地，届时可支付赎金、动手抢人或另想办法。</p>`
+          : '<p class="panel-sub">暂无同伴被扣押。</p>'}
         <div class="panel-title" style="font-size:13px;margin-top:10px">旧识与名片（${acqs.length}）</div>
         ${acqs.length ? `<div class="grid2">${acqs.map(a => `<div class="item-row" style="align-items:flex-start;flex-direction:column;gap:3px">
           <div><b>${RACES[a.raceId].icon} ${esc(a.name)}</b> <span class="tag">${a.guildId ? esc(a.guildName) : '无公会 · 独立组队'}</span></div>
           <small style="color:var(--muted)">${esc(a.leaderName)} · 羁绊 ${a.bond || 0} · ${Object.keys(a.flags || {}).filter(k => BOND_LABELS[k]).map(k => BOND_LABELS[k]).join(' / ') || '初识'}${a.note ? ' · ' + esc(a.note) : ''}</small>
         </div>`).join('')}</div>` : '<p class="panel-sub">尚未结识任何小队。地牢里偶遇或救援她们，日后再遇便会有新的对话。</p>'}
         <div class="panel-title" style="font-size:13px;margin-top:10px">世界纪事</div>
-        ${(g.worldLog || []).slice(0, 6).map(t => `<div class="item-row" style="font-size:11.5px">${esc(t)}</div>`).join('') || '<p class="panel-sub">风平浪静。</p>'}`;
+        ${(g.worldLog || []).slice(0, 7).map(t => `<div class="item-row" style="font-size:11.5px">${esc(t)}</div>`).join('') || '<p class="panel-sub">风平浪静。</p>'}`;
     } else if (tab === 'party') {
+      const captives = g.captives || [];
       body = `<p class="panel-sub">当前下潜队伍 ${g.party.length}/${GUILD.partyCap(g.guildLevel) + 1} 人（含主角）；公会名册 ${g.roster.length}/${GUILD.recruitCap(g.guildLevel)} 人。</p>
         <div class="party-strip">${g.party.map(u => this.unitChip(u, true)).join('')}</div>
         <div class="panel-title" style="font-size:13px">公会名册（点击加入/移出下潜队伍）</div>
-        ${g.roster.length ? `<div class="party-strip">${g.roster.map(u => this.unitChip(u, g.party.includes(u))).join('')}</div>`
-          : '<p class="panel-sub">尚无同伴。在地牢里遇到探索小队或救援事件时，实力与魅力足够即可邀请对方加入。</p>'}`;
+        ${g.roster.length ? `<div class="party-strip">${g.roster.map(u => this.unitChip(u, g.party.some(x => x.uid === u.uid), true)).join('')}</div>`
+          : '<p class="panel-sub">尚无同伴。在地牢里遇到探索小队或救援事件时，实力与魅力足够即可邀请对方加入。</p>'}
+        ${captives.length ? `<div class="panel-title" style="font-size:13px;margin-top:8px">⛓️ 被扣押的同伴（${captives.length}）</div>
+          <div class="row">${captives.map(c => `<span class="tag warn">${esc(c.unit.name)} · 被${esc(c.captor?.name || '掠夺者')}扣押</span>`).join('')}</div>
+          <p class="panel-sub">在地牢中遇到掠夺者营地时，可支付赎金或动手抢回。</p>` : ''}`;
     } else if (tab === 'gear') {
       body = this.renderGear();
     } else {
@@ -277,6 +298,7 @@ export class UI {
         const hints = [];
         if (ch.cost) hints.push(`代价：${ch.cost} 财富`);
         if (ch.requires === 'strong') hints.push('需队伍实力达标');
+        if (ch.requires === 'captorPower') hints.push('需整体战力明显高于对方');
         if (ch.raceOnly) hints.push(`${RACES[ch.raceOnly].name}专属`);
         return `<button class="btn choice" data-act="event-choice" data-index="${i}" ${ok ? '' : 'disabled'}>
           <span>${esc(ch.label)}</span><small>${esc(ch.desc)}${hints.length ? ' · ' + hints.join(' · ') : ''}</small></button>`;
@@ -309,13 +331,13 @@ export class UI {
       <button class="btn danger" data-act="new-run">重开新档</button></div>`;
   }
 
-  unitChip(u, inParty = true) {
+  unitChip(u, inParty = true, rosterMode = false) {
     const g = this.game;
     const sel = g.selectedUnitUid === u.uid;
-    return `<div class="unit-chip ${sel ? 'sel' : ''}" data-act="${inParty ? 'select-unit' : 'toggle-member'}" data-uid="${u.uid}">
+    return `<div class="unit-chip ${sel ? 'sel' : ''}" data-act="${rosterMode ? 'toggle-member' : 'select-unit'}" data-uid="${u.uid}">
       <div>${RACES[u.raceId].icon} ${esc(u.name)} <small>Lv.${u.level}</small></div>
-      <div>${inParty ? `❤ ${u.hp}/${u.maxHp}` : (g.party.includes(u) ? '✓ 已编入队伍' : '＋ 待命')}</div>
-      ${inParty ? `<div class="hpbar"><i style="width:${Math.round(u.hp / u.maxHp * 100)}%"></i></div>` : ''}</div>`;
+      <div>${rosterMode ? (inParty ? `✓ 已编入队伍 · ❤ ${u.hp}/${u.maxHp}` : '＋ 待命（点击编入）') : `❤ ${u.hp}/${u.maxHp}`}</div>
+      ${rosterMode ? '' : `<div class="hpbar"><i style="width:${Math.round(u.hp / u.maxHp * 100)}%"></i></div>`}</div>`;
   }
 
   renderModal() {
@@ -341,7 +363,8 @@ export class UI {
         <p class="panel-sub"><b>成长：</b>打怪获得经验，等级无上限，每级 3 点自由属性；每 2 级得 1 技能点；每 3 层触发一次无限叠层进化。</p>
         <p class="panel-sub"><b>装备：</b>武器/护甲/饰品三槽，5 种品质，词条随层数变强；地面「整备」里分配属性、学技能与换装备。</p>
         <p class="panel-sub"><b>招募：</b>偶遇小队、救援或并肩退敌时，能否说服对方加入由魅力、财富、声誉、队伍实力、种族特性、既往羁绊与已有同伴数共同决定；选择前不显示成功率，拒绝也不扣声誉。若对方已有公会，会递上名片，日后重逢可借名片展开新的交涉。</p>
-        <p class="panel-sub"><b>世界：</b>开局便有五家公会彼此竞争，其势力与关系会随探索演化；地面「世界公会」可查看势力、旧识档案与世界纪事。你也可创立并扩建自己的公会，提高「可招募总人数」与「下潜同行人数」。</p>
+        <p class="panel-sub"><b>世界：</b>地牢上下共存二十余家公会，只有前五强会列在榜上，其余小公会仅计入总数，会被前五吞并，也会有新势力补位；地面「世界公会」可查看前五榜、总数、旧识档案与世界纪事。你也可创立并扩建自己的公会，提高「可招募总人数」与「下潜同行人数」。</p>
+        <p class="panel-sub"><b>掠夺者：</b>打完怪物后可能有人从暗处抢战利品：不阻拦会被夺走大半（经验不受影响）；阻拦则与其开战。胜利后可放走、缴械、斩杀或逼问，斩杀会与对方所属公会结仇但通常提升声誉；失败则战利品尽失，同伴可能被擒甚至被杀。之后遇到掠夺者营地，可付赎金（需整体战力明显高于对方）、动手抢人、潜入或置之不理。</p>
         <p class="panel-sub"><b>操作：</b>点击节点推进；战斗中先点敌人选目标，再点普攻/技能/药剂/防御；电脑支持拖动旋转与滚轮缩放，手机支持单指拖动旋转、双指捏合缩放。</p>
         <div class="row" style="margin-top:10px"><button class="btn primary" data-act="close-modal">知道了</button></div></div>`;
       return;

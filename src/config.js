@@ -331,27 +331,177 @@ export function createCompanion(depth, forcedRace = null) {
 }
 
 // ---------- 世界公会：开局即存在，随游玩竞争演化 ----------
-// 只做轻量世界层（势力数值、关系与纪事），完整公会经营留给后续版本
+// 前五强展示在榜上；其余为小公会，只计入总数，会不断被前五吞并，也会有新血补位
 export const WORLD_GUILD_TEMPLATES = [
-  { id: 'wg_iron', name: '铁誓佣兵团', icon: '🛡️', css: '#60a5fa', raceBias: 'human',
+  // ===== 五大公会（开局占据前五榜） =====
+  { id: 'wg_iron', tier: 'major', name: '铁誓佣兵团', icon: '🛡️', css: '#60a5fa', raceBias: 'human',
     motto: '契约重于性命', power: 120, wealth: 220, reputation: 28, stance: 'friendly',
     relation: 1, depthRange: [1, 6], members: 18 },
-  { id: 'wg_verdant', name: '苍翠之环', icon: '🌿', css: '#6fe3c4', raceBias: 'elf',
+  { id: 'wg_verdant', tier: 'major', name: '苍翠之环', icon: '🌿', css: '#6fe3c4', raceBias: 'elf',
     motto: '深渊亦有季候', power: 135, wealth: 160, reputation: 32, stance: 'friendly',
     relation: 1, depthRange: [3, 10], members: 15 },
-  { id: 'wg_cinder', name: '灰烬牙', icon: '🪓', css: '#ff8a5c', raceBias: 'beast',
+  { id: 'wg_cinder', tier: 'major', name: '灰烬牙', icon: '🪓', css: '#ff8a5c', raceBias: 'beast',
     motto: '弱者不配分食', power: 165, wealth: 130, reputation: 8, stance: 'rival',
     relation: -1, depthRange: [2, 9], members: 22 },
-  { id: 'wg_coin', name: '金鳞商会', icon: '🪙', css: '#fbbf24', raceBias: 'goblin',
-    motto: '没有买不到的路', power: 105, wealth: 340, reputation: 14, stance: 'neutral',
+  { id: 'wg_coin', tier: 'major', name: '金鳞商会', icon: '🪙', css: '#fbbf24', raceBias: 'goblin',
+    motto: '没有买不到的路', power: 118, wealth: 340, reputation: 18, stance: 'neutral',
     relation: 0, depthRange: [1, 7], members: 20 },
-  { id: 'wg_veil', name: '星帷秘会', icon: '🔮', css: '#c084fc', raceBias: null,
+  { id: 'wg_veil', tier: 'major', name: '星帷秘会', icon: '🔮', css: '#c084fc', raceBias: null,
     motto: '凝视深渊者亦被凝视', power: 180, wealth: 190, reputation: 20, stance: 'neutral',
-    relation: 0, depthRange: [6, 15], members: 12 }
+    relation: 0, depthRange: [6, 15], members: 12 },
+
+  // ===== 小公会（不上榜，总数可见；会被前五吞并） =====
+  { id: 'wg_s01', tier: 'small', name: '铜钉互助会', icon: '🔨', css: '#b08968', raceBias: null,
+    motto: '修门补甲，也替人拼命', power: 62, wealth: 85, reputation: 7, stance: 'neutral',
+    relation: 0, depthRange: [1, 5], members: 8 },
+  { id: 'wg_s02', tier: 'small', name: '蕨影猎团', icon: '🏹', css: '#4ade80', raceBias: 'elf',
+    motto: '林下无回声', power: 58, wealth: 72, reputation: 9, stance: 'neutral',
+    relation: 0, depthRange: [2, 7], members: 7 },
+  { id: 'wg_s03', tier: 'small', name: '黑水渡鸦', icon: '🐦', css: '#64748b', raceBias: 'human',
+    motto: '渡水不留名', power: 54, wealth: 96, reputation: 5, stance: 'neutral',
+    relation: 0, depthRange: [1, 5], members: 8 },
+  { id: 'wg_s04', tier: 'small', name: '半牙氏族', icon: '🦴', css: '#d97706', raceBias: 'beast',
+    motto: '咬住就不松口', power: 70, wealth: 60, reputation: 4, stance: 'rival',
+    relation: -1, depthRange: [1, 6], members: 9 },
+  { id: 'wg_s05', tier: 'small', name: '拾穗人', icon: '🌾', css: '#a3a36a', raceBias: null,
+    motto: '别人漏下的，我们捡', power: 46, wealth: 70, reputation: 3, stance: 'neutral',
+    relation: 0, depthRange: [1, 4], members: 6 },
+  { id: 'wg_s06', tier: 'small', name: '断锚兄弟会', icon: '⚓', css: '#38bdf8', raceBias: 'human',
+    motto: '上了岸才算数', power: 66, wealth: 88, reputation: 6, stance: 'neutral',
+    relation: 0, depthRange: [2, 6], members: 8 },
+  { id: 'wg_s07', tier: 'small', name: '灰耳洞窟团', icon: '🐀', css: '#84cc16', raceBias: 'goblin',
+    motto: '耳朵尖，手更快', power: 52, wealth: 110, reputation: 2, stance: 'neutral',
+    relation: -1, depthRange: [1, 6], members: 9 },
+  { id: 'wg_s08', tier: 'small', name: '月苔哨队', icon: '🌙', css: '#818cf8', raceBias: 'elf',
+    motto: '只在月色里换岗', power: 60, wealth: 64, reputation: 10, stance: 'friendly',
+    relation: 1, depthRange: [3, 8], members: 6 },
+  { id: 'wg_s09', tier: 'small', name: '铁砂帮', icon: '⛓️', css: '#f59e0b', raceBias: 'beast',
+    motto: '沙里淘铁，铁里淘命', power: 72, wealth: 58, reputation: 3, stance: 'rival',
+    relation: -1, depthRange: [2, 7], members: 10 },
+  { id: 'wg_s10', tier: 'small', name: '白石守夜人', icon: '🕯️', css: '#e2e8f0', raceBias: 'human',
+    motto: '灯灭之前，人不退', power: 64, wealth: 80, reputation: 11, stance: 'friendly',
+    relation: 1, depthRange: [2, 7], members: 7 },
+  { id: 'wg_s11', tier: 'small', name: '棘刺佣队', icon: '🌵', css: '#65a30d', raceBias: 'beast',
+    motto: '碰一下要疼三天', power: 56, wealth: 70, reputation: 4, stance: 'neutral',
+    relation: 0, depthRange: [1, 5], members: 7 },
+  { id: 'wg_s12', tier: 'small', name: '暮钟学会', icon: '🕰️', css: '#94a3b8', raceBias: null,
+    motto: '钟响三声，各安其位', power: 68, wealth: 120, reputation: 13, stance: 'neutral',
+    relation: 0, depthRange: [3, 9], members: 6 },
+  { id: 'wg_s13', tier: 'small', name: '鼹鼠工坊', icon: '⛏️', css: '#ca8a04', raceBias: 'goblin',
+    motto: '往下挖，总有钱', power: 48, wealth: 95, reputation: 4, stance: 'neutral',
+    relation: 0, depthRange: [1, 5], members: 8 },
+  { id: 'wg_s14', tier: 'small', name: '雾松游骑', icon: '🐎', css: '#5eead4', raceBias: 'elf',
+    motto: '雾起时我们在', power: 65, wealth: 68, reputation: 8, stance: 'friendly',
+    relation: 1, depthRange: [2, 8], members: 6 },
+  { id: 'wg_s15', tier: 'small', name: '盐井护卫', icon: '🧂', css: '#cbd5e1', raceBias: null,
+    motto: '守住一口井，就是守住一条路', power: 50, wealth: 76, reputation: 6, stance: 'neutral',
+    relation: 0, depthRange: [1, 4], members: 7 },
+  { id: 'wg_s16', tier: 'small', name: '空棺佣队', icon: '⚰️', css: '#a78bfa', raceBias: null,
+    motto: '棺材是给别人留的', power: 74, wealth: 64, reputation: 1, stance: 'rival',
+    relation: -1, depthRange: [3, 8], members: 9 },
+  { id: 'wg_s17', tier: 'small', name: '赤苔矿帮', icon: '🪨', css: '#fb7185', raceBias: 'goblin',
+    motto: '矿脉之下不分你我', power: 44, wealth: 82, reputation: 2, stance: 'neutral',
+    relation: -1, depthRange: [1, 4], members: 7 },
+  { id: 'wg_s18', tier: 'small', name: '风蚀旅团', icon: '🌪️', css: '#7dd3fc', raceBias: 'human',
+    motto: '走过的地方只剩风', power: 57, wealth: 74, reputation: 5, stance: 'neutral',
+    relation: 0, depthRange: [2, 6], members: 6 },
+  { id: 'wg_s19', tier: 'small', name: '幽苔药庐', icon: '🌱', css: '#34d399', raceBias: 'elf',
+    motto: '毒与药只隔一层皮', power: 42, wealth: 90, reputation: 9, stance: 'friendly',
+    relation: 1, depthRange: [1, 5], members: 5 },
+  { id: 'wg_s20', tier: 'small', name: '石喉部落', icon: '🗿', css: '#78716c', raceBias: 'beast',
+    motto: '石头不开口，我们开口', power: 61, wealth: 52, reputation: 2, stance: 'rival',
+    relation: -1, depthRange: [2, 6], members: 8 }
 ];
 
 export function createInitialWorldGuilds() {
-  return WORLD_GUILD_TEMPLATES.map(g => ({ ...g, status: 'active', age: 0 }));
+  return WORLD_GUILD_TEMPLATES.map(g => ({
+    ...g, status: 'active', age: 0, foundedTurn: 0,
+    absorbedBy: null, absorbedTurn: null
+  }));
+}
+
+// 综合实力评分：决定前五榜排名与吞并判定
+export function guildScore(g) {
+  return Math.round((g.power || 0) + (g.wealth || 0) * 0.12 + (g.reputation || 0) * 1.1);
+}
+export function activeWorldGuilds(g) {
+  return (g.worldGuilds || []).filter(x => x.status === 'active');
+}
+export function rankedWorldGuilds(g, n = 5) {
+  return activeWorldGuilds(g)
+    .sort((a, b) => guildScore(b) - guildScore(a) || (b.power || 0) - (a.power || 0))
+    .slice(0, n);
+}
+
+// ---------- 掠夺者：躲在暗处抢战利品的小队 ----------
+export const LOOTER = {
+  // 普通/精英战胜利后的伏击概率（Boss 战不触发）
+  ambushChance: (tier) => tier === 'elite' ? 0.30 : tier === 'normal' ? 0.22 : 0,
+  // 不阻拦时被夺走的大半
+  lossShare: 0.78,
+  // 赎人时要求队伍整体战力高于对方多少
+  ransomPowerRatio: 1.08,
+  ransomCost: (cap) => Math.round(45 + (cap.captor?.depth || 1) * 16 + (cap.unit?.level || 1) * 10),
+  killChance: (brutal) => brutal ? 0.25 : 0.04
+};
+
+const LOOTER_BANDS = ['无徽劫掠队', '断手拾荒帮', '黑巷客', '灰手帮', '拾血者'];
+
+export function createLooterSquad(g, opts = {}) {
+  const depth = opts.depth || g.depth || 1;
+  const guilds = activeWorldGuilds(g);
+  const withGuild = opts.withGuild !== undefined ? opts.withGuild : Math.random() < 0.58;
+  let guild = null;
+  if (withGuild && guilds.length) {
+    // 劫掠者更常打着关系一般、声誉偏低或敌对小公会的旗号
+    const bleak = guilds.filter(x => (x.relation || 0) <= 0 || x.stance === 'rival' || (x.reputation || 0) < 15);
+    guild = pick(bleak.length ? bleak : guilds);
+  }
+  const raceId = opts.raceId || pick(Object.keys(RACES));
+  const race = RACES[raceId];
+  const brutal = opts.brutal !== undefined ? opts.brutal : Math.random() < 0.35;
+  const power = Math.round((58 + (depth - 1) * 22 + Math.random() * 10) * (brutal ? 1.14 : 1));
+  return {
+    id: 'lt_' + Math.random().toString(36).slice(2, 9),
+    name: guild ? `${guild.name}·黑手` : `${race.name}${pick(LOOTER_BANDS)}`,
+    leaderName: pick(COMPANION_NAMES) + '·蒙面',
+    raceId,
+    guildId: guild ? guild.id : null,
+    guildName: guild ? guild.name : null,
+    brutal, power, depth,
+    memberCount: 2 + (depth >= 5 ? 1 : 0),
+    status: 'atLarge'
+  };
+}
+
+export function looterIntro(l) {
+  if (!l) return '';
+  const race = RACES[l.raceId] || RACES.human;
+  return `${l.name}（${race.icon}${race.name} · ${l.guildId ? '隶属【' + l.guildName + '】' : '无公会'}${l.brutal ? ' · 出手狠辣' : ''}）`;
+}
+
+// 掠夺者战的敌人：按层缩放，头目更硬，残暴队伍可能多一人
+export function generateLooterEnemies(depth, looter) {
+  const count = Math.min(3, 2 + (depth >= 6 || looter?.brutal ? 1 : 0));
+  const raceIds = Object.keys(RACES);
+  const start = Math.max(0, raceIds.indexOf(looter?.raceId));
+  return Array.from({ length: count }, (_, i) => {
+    const e = generateEnemy(depth, 'normal');
+    const r = RACES[raceIds[(start + i) % raceIds.length]];
+    const leader = i === 0;
+    const hp = Math.max(12, Math.round(e.maxHp * (leader ? 1.35 : 0.92) * (looter?.brutal ? 1.1 : 1)));
+    e.uid = 'ltu_' + Math.random().toString(36).slice(2, 9);
+    e.name = (leader ? '劫掠头目·' : '劫掠者·') + r.name;
+    e.icon = leader ? '🗡️' : r.icon;
+    e.color = r.color;
+    e.hp = hp; e.maxHp = hp;
+    e.atk = Math.max(2, Math.round(e.atk * (leader ? 1.18 : 0.95) * (looter?.brutal ? 1.08 : 1)));
+    e.xp = 0; e.wealth = 0;
+    e.elite = false; e.boss = false; e.isLooter = true;
+    e.mechanic = null; e.quote = null; e.poison = false; e.caster = false;
+    e.intent = 'attack'; e.charging = false; e.poisonTurns = 0; e.tauntedBy = null; e.alive = true;
+    return e;
+  });
 }
 
 const SQUAD_SUFFIX = ['斥候组', '先行队', '拾荒小队', '巡弋队', '掘深层小队', '火把队', '游侠组', '猎团'];
@@ -359,13 +509,16 @@ const SQUAD_SUFFIX = ['斥候组', '先行队', '拾荒小队', '巡弋队', '�
 // 小队档案：有公会 / 无公会两种来源；档案可序列化，用于日后重逢解锁额外选项
 export function createSquadProfile(g, opts = {}) {
   const depth = g.depth || 1;
-  const guilds = (g.worldGuilds || []).filter(x => x.status === 'active');
+  const guilds = activeWorldGuilds(g);
   const withGuild = opts.withGuild !== undefined ? opts.withGuild : Math.random() < 0.5;
   let guild = null;
   if (withGuild && guilds.length) {
+    // 名门更容易在地牢里挂牌，但小公会也会出现
+    const notable = [...guilds].sort((a, b) => guildScore(b) - guildScore(a)).slice(0, 8);
+    const pool = Math.random() < 0.7 ? notable : guilds;
     // 有公会时优先匹配该公会的种族倾向，让世界设定自洽
-    const biased = opts.raceId ? guilds.filter(x => x.raceBias === opts.raceId) : [];
-    guild = biased.length && Math.random() < 0.65 ? pick(biased) : pick(guilds);
+    const biased = opts.raceId ? pool.filter(x => x.raceBias === opts.raceId) : [];
+    guild = biased.length && Math.random() < 0.65 ? pick(biased) : pick(pool);
   }
   const raceId = opts.raceId || (guild?.raceBias && Math.random() < 0.55 ? guild.raceBias : null);
   const candidate = createCompanion(depth, raceId);
@@ -516,12 +669,12 @@ export const EVENTS = [
   {
     id: 'woundedMessenger', icon: '✉️', title: '受伤的公会信使', minDepth: 2, weight: 8,
     special: true,
-    text: (g) => {
-      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+    text: (g, ctx) => {
+      const guild = ctx?.targetGuild || pick(rankedWorldGuilds(g, 8)) || createInitialWorldGuilds()[0];
       return `一个胸口缠着渗血布条的人倚在墙根，怀里死死捂着封有【${guild.name}】火漆的密函。\n「帮我……把它送到上层联络点。别让灰烬里的人截去……」`;
     },
     speaker: '垂死的信使',
-    build: (g) => ({ targetGuild: pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0] }),
+    build: (g) => ({ targetGuild: pick(rankedWorldGuilds(g, 8)) || createInitialWorldGuilds()[0] }),
     choices: [
       { label: '替他护送密函到联络点', key: 'escort', desc: '接过火漆封好的信', outcome: 'messengerEscort' },
       { label: '替他回报口信，不碰那封信', key: 'deliver', desc: '只带一句口头交代', outcome: 'messengerEscort' },
@@ -532,13 +685,13 @@ export const EVENTS = [
   {
     id: 'guildEnvoy', icon: '🎴', title: '递名片的使节', minDepth: 3, weight: 8,
     special: true,
-    text: (g) => {
-      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+    text: (g, ctx) => {
+      const guild = ctx?.targetGuild || pick(rankedWorldGuilds(g, 8)) || createInitialWorldGuilds()[0];
       return `一个衣饰整洁得与地牢格格不入的人拦在石阶上，双手呈上一张压印徽记的名片。\n「【${guild.name}】听说了你们的事。${guild.motto}——不知阁下可有意坐下来谈？」`;
     },
     speaker: '公会使节',
     build: (g) => {
-      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+      const guild = pick(rankedWorldGuilds(g, 8)) || createInitialWorldGuilds()[0];
       const squad = createSquadProfile(g, { withGuild: true, raceId: guild.raceBias });
       squad.guildId = guild.id; squad.guildName = guild.name;
       squad.candidate.guildId = guild.id; squad.candidate.guildName = guild.name;
@@ -555,13 +708,13 @@ export const EVENTS = [
   {
     id: 'deserter', icon: '🏳️', title: '脱队者', minDepth: 3, weight: 7,
     special: true,
-    text: (g) => {
-      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+    text: (g, ctx) => {
+      const guild = ctx?.targetGuild || pick(rankedWorldGuilds(g, 8)) || createInitialWorldGuilds()[0];
       return `一个卸了徽章的人蹲在岔口，盔甲上还留着【${guild.name}】的印记。\n「我不回去了……这层以下没人管我们死活。你们收不收我？」`;
     },
     speaker: '卸下徽章的人',
     build: (g) => {
-      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+      const guild = pick(rankedWorldGuilds(g, 8)) || createInitialWorldGuilds()[0];
       const squad = createSquadProfile(g, { withGuild: false });
       squad.guildId = guild.id; squad.guildName = guild.name;
       squad.name = `${guild.name}·脱队者`;
@@ -724,12 +877,12 @@ export const EVENTS = [
   {
     id: 'dungeonBroker', icon: '📜', title: '深渊掮客', minDepth: 3, weight: 7,
     special: true,
-    text: (g) => {
-      const guild = pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0];
+    text: (g, ctx) => {
+      const guild = ctx?.targetGuild || pick(rankedWorldGuilds(g, 8)) || createInitialWorldGuilds()[0];
       return `石壁凹槽里塞着一卷悬赏羊皮纸，落款没有姓名，只压着一枚各公会都认的暗记。\n「最近【${guild.name}】的巡逻队在这一带很活跃。活儿不少，看你们接不接。」`;
     },
     speaker: '掮客的留字',
-    build: (g) => ({ targetGuild: pick((g.worldGuilds || []).filter(x => x.status === 'active')) || createInitialWorldGuilds()[0] }),
+    build: (g) => ({ targetGuild: pick(rankedWorldGuilds(g, 8)) || createInitialWorldGuilds()[0] }),
     choices: [
       { label: '接下悬赏，去寻那支巡逻队', key: 'bounty', desc: '按羊皮纸上的方位动身', outcome: 'brokerBounty' },
       { label: '只买一份各层势力与公会情报', key: 'intel', desc: '先弄清局面', outcome: 'brokerIntel' },
@@ -788,6 +941,131 @@ export const EVENTS = [
       { label: '用力撞响铜钟', key: 'ring', desc: '让声音传出去', outcome: 'bellRing' },
       { label: '卸下钟舌收进背包', key: 'silent', desc: '让钟从此安静', outcome: 'bellSilent' },
       { label: '按人族旧仪辨听钟身裂纹', key: 'human', raceOnly: 'human', desc: '读懂铸钟人的记号', outcome: 'bellHuman' }
+    ]
+  },
+
+  // ========== 四、掠夺者与黑吃黑 ==========
+  {
+    id: 'robbedByLooters', icon: '🗡️', title: '黄雀在后', minDepth: 2, weight: 11,
+    squadEvent: true, special: true,
+    text: (g, ctx) => `拐角的火把还亮着，${ctx?.squad?.name || '一支小队'}刚把最后一头怪物按倒在地，正蹲下去翻检战利品。\n石壁的暗影里忽然滑出几道人影，一柄短刀先抵住了领队的后颈——他们甚至没看你们一眼，只顾着把地上的钱袋往怀里塞。`,
+    speaker: '暗处的掠夺者',
+    build: (g, acq) => {
+      const squad = acq || createSquadProfile(g);
+      const looter = createLooterSquad(g);
+      return { squad, candidate: squad.candidate, looter, intro: squadIntro(squad), isReunion: !!acq };
+    },
+    choices: [
+      { label: '一把按住最近那人的手腕', key: 'stop', desc: '先把刀架开', outcome: 'robbedIntervene' },
+      { label: '站在原地，看这笔买卖怎么收场', key: 'watch', desc: '不急着表态', outcome: 'robbedWatch' },
+      { label: '绕到暗处，等他们分完赃再跟上', key: 'follow', desc: '看看他们往哪儿走', outcome: 'robbedFollow' }
+    ]
+  },
+  {
+    id: 'captiveRansom', icon: '⛓️', title: '掠夺者的巢穴', minDepth: 1, weight: 20,
+    special: true,
+    available: (g) => (g.captives || []).length > 0,
+    text: (g, ctx) => {
+      const cap = ctx?.captive, captor = ctx?.captor;
+      if (!cap || !captor) return '一条岔路尽头亮着松明的光。';
+      return `一条岔路尽头亮着松明的光。${captor.name} 的营地就在岩壁凹处，被反绑着双手的 ${cap.unit.name} 靠在石柱边，脚边压着你们的旧行囊。\n「想把人带走？${captor.guildName ? '【' + captor.guildName + '】不做亏本买卖。' : '这行的规矩，从不做亏本买卖。'}要么拿钱，要么留下点别的东西。」`;
+    },
+    speaker: '蒙面劫掠者',
+    build: (g) => {
+      const cap = (g.captives || [])[0];
+      if (!cap) return { choices: [] };
+      const cost = LOOTER.ransomCost(cap);
+      const captor = cap.captor;
+      return {
+        captor, captive: cap,
+        intro: `${cap.unit.name}（${RACES[cap.unit.raceId].icon}${RACES[cap.unit.raceId].name} · Lv.${cap.unit.level}）被${captor.name}扣押`,
+        choices: [
+          { label: '把赎金放在约定处，换人回来', key: 'ransom', cost, requires: 'captorPower', desc: '按他们开的价付账', outcome: 'captiveRansom' },
+          { label: '直接动手，把人抢回来', key: 'raid', desc: '不再谈条件', outcome: 'captiveRaid' },
+          { label: '等入夜后摸进营地，偷偷放人', key: 'sneak', desc: '不惊动他们', outcome: 'captiveSneak' },
+          { label: '不作理会，继续下潜', key: 'ignore', desc: '把这事搁下', outcome: 'captiveIgnore' }
+        ]
+      };
+    },
+    choices: []
+  },
+
+  // ========== 五、更多遗迹与旅途事件 ==========
+  {
+    id: 'petrifiedTraveler', icon: '🗿', title: '石化的旅人', minDepth: 2, weight: 7,
+    text: () => `半截人形嵌在岩壁里，石化的手指还扣着腰间一只皮囊，指缝间露出一枚没来得及取出的钥匙。石面布满细裂，像随时会碎。`,
+    choices: [
+      { label: '小心取下那只皮囊', key: 'take', desc: '只动皮囊', outcome: 'petrifiedTake' },
+      { label: '用剑柄敲开石壳，看看里面', key: 'crack', desc: '碎石之下或许还有东西', outcome: 'petrifiedCrack' },
+      { label: '以精灵的感知贴近石面倾听', key: 'elf', raceOnly: 'elf', desc: '听它最后留下的声音', outcome: 'petrifiedElf' }
+    ]
+  },
+  {
+    id: 'sporeGrotto', icon: '🍄', title: '孢子洞窟', minDepth: 2, weight: 7,
+    text: () => `洞顶垂着成片苍白的菌伞，脚下每一步都踩出淡绿的雾。雾气贴着地面流动，像在试探你们的呼吸。`,
+    choices: [
+      { label: '屏住呼吸，采下几朵完整菌伞', key: 'harvest', desc: '挑最完整的拿走', outcome: 'sporeHarvest' },
+      { label: '用火把点燃这片菌毯', key: 'burn', desc: '一了百了', outcome: 'sporeBurn' },
+      { label: '兽族直接嚼一朵尝尝', key: 'beast', raceOnly: 'beast', desc: '先尝一口再说', outcome: 'sporeBeast' }
+    ]
+  },
+  {
+    id: 'oldBattlefield', icon: '⚔️', title: '旧战场', minDepth: 3, weight: 7,
+    text: () => `折断的旗杆插满斜坡，锈蚀的甲片与白骨混在泥里。有人在这里打过一场没有赢家的仗。`,
+    choices: [
+      { label: '翻检还算完整的装备', key: 'loot', desc: '看看还有什么能用', outcome: 'battlefieldLoot' },
+      { label: '把倒下的旗杆重新立起来', key: 'honor', desc: '总得有人做这件事', outcome: 'battlefieldHonor' },
+      { label: '以人族古军礼逐一点名残骸', key: 'human', raceOnly: 'human', desc: '按旧军册的规矩来', outcome: 'battlefieldHuman' }
+    ]
+  },
+  {
+    id: 'lostMerchant', icon: '🧭', title: '迷路的行商', minDepth: 1, weight: 8,
+    text: () => `一个背着高过人头的竹篓的行商蹲在地上，正把一张受潮的地图翻来覆去地看。听见脚步，他先护住了篓子。\n「几位……认得去第三层安全屋的路吗？」`,
+    choices: [
+      { label: '给他指路，顺便换点东西', key: 'guide', desc: '比划一下方向', outcome: 'lostGuide' },
+      { label: '提出带他走一段，按路程收钱', key: 'escort', desc: '送佛送到西', outcome: 'lostEscort' },
+      { label: '哥布林提议替他「保管」竹篓', key: 'goblin', raceOnly: 'goblin', desc: '丢了多可惜', outcome: 'lostGoblin' },
+      { label: '摇摇头，继续赶路', key: 'leave', desc: '各走各的', outcome: 'leave' }
+    ]
+  },
+  {
+    id: 'bountyBoard', icon: '📜', title: '悬赏木牌', minDepth: 2, weight: 7,
+    text: () => `一块钉在石门上的木牌被反复涂改，最上面一行墨迹最新：「本层盘踞精英一头，取其首级者，凭尸骨到任一公会联络点领赏。」`,
+    build: (g) => ({ targetGuild: pick(rankedWorldGuilds(g, 6)) || createInitialWorldGuilds()[0] }),
+    choices: [
+      { label: '撕下悬赏，循着爪痕追去', key: 'hunt', desc: '先把活干了', outcome: 'bountyHunt' },
+      { label: '只看落款，猜是哪家公会贴的', key: 'read', desc: '先认一认笔迹', outcome: 'bountyRead' },
+      { label: '把木牌翻过来，看看背面有没有私货', key: 'flip', desc: '总有人留暗记', outcome: 'bountyFlip' },
+      { label: '绕开木牌，不接这单', key: 'leave', desc: '不凑这个热闹', outcome: 'leave' }
+    ]
+  },
+  {
+    id: 'cagedBeast', icon: '🐺', title: '困兽笼', minDepth: 2, weight: 6,
+    text: () => `铁笼里关着一头肩高及人的野兽，项圈上嵌着半截断链。它没有吼，只盯着你们手里的火把，喉咙里滚着低沉的呜咽。`,
+    choices: [
+      { label: '砍断笼门，放它走', key: 'release', desc: '打开笼子', outcome: 'beastRelease' },
+      { label: '打开笼门，试着按住它的项圈', key: 'tame', raceOnly: 'beast', desc: '用兽族的法子说话', outcome: 'beastTame' },
+      { label: '蹲下检查项圈上的断链', key: 'collar', desc: '看看是谁锁的它', outcome: 'beastCollar' },
+      { label: '不去碰它，绕道离开', key: 'leave', desc: '不惹麻烦', outcome: 'leave' }
+    ]
+  },
+  {
+    id: 'whisperingStairs', icon: '🪜', title: '低语石阶', minDepth: 3, weight: 6,
+    text: () => `向下的石阶两侧刻满极小的名字，每踩一级，那些名字就轻轻念出半句听不清的话。越往下，声音越像在叫你们自己的名字。`,
+    choices: [
+      { label: '停下来，把每个名字听完整', key: 'listen', desc: '弄明白它们在说什么', outcome: 'stairsListen' },
+      { label: '用布条塞住耳朵，快步通过', key: 'cover', desc: '不听', outcome: 'stairsCover' },
+      { label: '兽族长嚎一声，盖过那些低语', key: 'beast', raceOnly: 'beast', desc: '比谁声音大', outcome: 'stairsBeast' }
+    ]
+  },
+  {
+    id: 'halfOpenVault', icon: '🔐', title: '半开的石门', minDepth: 4, weight: 6,
+    text: () => `两扇石门之间夹着一道刚够侧身的缝，门后透出暖黄的光，还有极轻的金属碰撞声。门框上的封蜡已经被人从里面撞裂了。`,
+    choices: [
+      { label: '侧身挤进去', key: 'enter', desc: '看看里面到底有什么', outcome: 'vaultEnter' },
+      { label: '先往缝里丢块石头，听听回声', key: 'probe', desc: '稳一点', outcome: 'vaultProbe' },
+      { label: '哥布林伸进铁丝，把门后的东西拨出来', key: 'goblin', raceOnly: 'goblin', desc: '不必进去', outcome: 'vaultGoblin' },
+      { label: '记住位置，先离开', key: 'leave', desc: '回头再说', outcome: 'leave' }
     ]
   }
 ];
